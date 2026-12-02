@@ -15,6 +15,7 @@ enum KeyboardCommand {
     Exit,
     SeekTo,
     SeekReset,
+    Position,
 }
 
 enum KeyboardStatus {
@@ -65,6 +66,7 @@ fn main() -> Result<()> {
     println!("Volume down: S");
     println!("Seek to 1:00: J");
     println!("Seek to 0:00: R");
+    println!("Get position: I");
     println!("Exit: Q");
 
     let player = start_playing(path.as_ref())?;
@@ -100,6 +102,26 @@ fn main() -> Result<()> {
                 KeyboardCommand::SeekReset => {
                     player.seek(Duration::from_secs(0));
                 }
+                KeyboardCommand::Position => {
+                    let played_minutes = player.position().as_secs() / 60;
+                    let played_seconds = player.position().as_secs() % 60;
+
+                    if let Some(duration) = info.length_seconds {
+                        let dur = Duration::from_secs_f64(duration);
+
+                        let duration_minutes = dur.as_secs() / 60;
+                        let duration_seconds = dur.as_secs() % 60;
+
+                        println!(
+                            "{:02}:{:02} / {:02}:{:02}",
+                            played_minutes, played_seconds, duration_minutes, duration_seconds
+                        );
+
+                        continue;
+                    }
+
+                    println!("{:02}:{:02} / --:--", played_minutes, played_seconds)
+                }
             },
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => break,
@@ -125,6 +147,7 @@ fn check_keyboard_command(input: String) -> Option<KeyboardCommand> {
         "Q" => Some(KeyboardCommand::Exit),
         "J" => Some(KeyboardCommand::SeekTo),
         "R" => Some(KeyboardCommand::SeekReset),
+        "I" => Some(KeyboardCommand::Position),
 
         _ => None,
     }

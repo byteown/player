@@ -2,7 +2,7 @@ use std::{
     path::Path,
     sync::{
         Arc,
-        atomic::{AtomicBool, AtomicU32, Ordering},
+        atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering},
         mpsc::{self, Sender},
     },
     thread::{self, JoinHandle},
@@ -23,6 +23,8 @@ pub struct Player {
     finished: Arc<AtomicBool>,
     paused: Arc<AtomicBool>,
     volume: Arc<AtomicU32>,
+    position: Arc<AtomicU64>,
+    sample_rate: u32,
     sender: Sender<DecoderCommand>,
     handle: Option<JoinHandle<()>>,
 }
@@ -57,6 +59,11 @@ impl Player {
     }
     pub fn seek(&self, value: std::time::Duration) {
         let _ = self.sender.send(DecoderCommand::Seek(value));
+    }
+    pub fn position(&self) -> Duration {
+        let result: f64 = self.position.load(Ordering::Relaxed) as f64 / (self.sample_rate as f64);
+
+        Duration::from_secs_f64(result)
     }
 }
 
@@ -118,6 +125,10 @@ pub fn start_playing(path: &Path) -> Result<Player, LibError> {
     let clear_buf_gen = Arc::clone(&clear_buf);
     let clear_buf_callback = Arc::clone(&clear_buf);
 
+    let position = Arc::new(AtomicU64::new(0));
+    let position_callback = Arc::clone(&position);
+    let position_gen = Arc::clone(&position);
+
     let stream = device
         .build_output_stream(
             config,
@@ -136,10 +147,14 @@ pub fn start_playing(path: &Path) -> Result<Player, LibError> {
                     return;
                 }
 
+                let mut frames_got = 0;
+
                 for sample in data {
                     match consumer.pop() {
                         Ok(value) => {
                             *sample = value * volume_value;
+
+                            frames_got += 1;
                         }
                         Err(_) => {
                             *sample = 0.0;
@@ -150,6 +165,9 @@ pub fn start_playing(path: &Path) -> Result<Player, LibError> {
                         }
                     }
                 }
+
+                let value = frames_got / channels;
+                position_callback.fetch_add(value as u64, Ordering::Relaxed);
             },
             move |_| {
                 // TODO
@@ -182,6 +200,9 @@ pub fn start_playing(path: &Path) -> Result<Player, LibError> {
                             }
                         }
                         let _ = decoder.seek(duration);
+
+                        position_gen
+                            .store(duration.as_secs() * sample_rate as u64, Ordering::Relaxed);
                     }
                 }
             }
@@ -228,6 +249,8 @@ pub fn start_playing(path: &Path) -> Result<Player, LibError> {
         paused,
         volume,
         sender,
+        position,
+        sample_rate,
         handle: Some(generator_handle),
     })
 }
