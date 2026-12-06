@@ -25,6 +25,7 @@ pub struct Player {
     volume: Arc<AtomicU32>,
     position: Arc<AtomicU64>,
     sample_rate: u32,
+    channels: usize,
     sender: Sender<DecoderCommand>,
     handle: Option<JoinHandle<()>>,
     duration: Option<Duration>,
@@ -75,10 +76,34 @@ impl Player {
     pub fn duration(&self) -> Option<Duration> {
         self.duration
     }
+    pub fn load(&mut self, path: &Path) -> Result<(), LibError> {
+        let decoder = PartDecoder::open(path)?;
+
+        if self.sample_rate != decoder.sample_rate() {
+            return Err(LibError::SampleRateDiff {
+                expected: self.sample_rate,
+                got: decoder.sample_rate(),
+            });
+        }
+
+        if self.channels != decoder.channels() {
+            return Err(LibError::ChannelsDiff {
+                expected: self.channels,
+                got: decoder.channels(),
+            });
+        }
+
+        self.duration = decoder.duration();
+
+        let _ = self.sender.send(DecoderCommand::Load(decoder));
+
+        Ok(())
+    }
 }
 
 enum DecoderCommand {
-    Seek(std::time::Duration),
+    Seek(Duration),
+    Load(PartDecoder),
 }
 
 pub fn start_playing(path: &Path) -> Result<Player, LibError> {
@@ -206,19 +231,14 @@ pub fn start_playing(path: &Path) -> Result<Player, LibError> {
             if let Some(cmd) = delayed_cmd.take() {
                 match cmd {
                     DecoderCommand::Seek(duration) if let Some(dec) = decoder_gen.as_mut() => {
-                        decoder_done_gen.store(false, Ordering::Relaxed);
-
-                        clear_buf_gen.store(true, Ordering::Release);
-
-                        while clear_buf_gen.load(Ordering::Acquire) {
-                            thread::park_timeout(Duration::from_millis(2));
-
-                            if !running_gen.load(Ordering::Relaxed) {
-                                return;
-                            }
+                        if !clear_buffer(
+                            &decoder_done_gen,
+                            &clear_buf_gen,
+                            &running_gen,
+                            &finished_gen,
+                        ) {
+                            return;
                         }
-
-                        finished_gen.store(false, Ordering::Relaxed);
 
                         let _ = dec.seek(duration);
 
@@ -228,6 +248,20 @@ pub fn start_playing(path: &Path) -> Result<Player, LibError> {
                         );
                     }
                     DecoderCommand::Seek(_) => {}
+                    DecoderCommand::Load(part_decoder) => {
+                        if !clear_buffer(
+                            &decoder_done_gen,
+                            &clear_buf_gen,
+                            &running_gen,
+                            &finished_gen,
+                        ) {
+                            return;
+                        }
+
+                        decoder_gen = Some(part_decoder);
+
+                        position_gen.store(0, Ordering::Relaxed);
+                    }
                 }
             }
 
@@ -281,7 +315,31 @@ pub fn start_playing(path: &Path) -> Result<Player, LibError> {
         sender,
         position,
         sample_rate,
+        channels,
         handle: Some(generator_handle),
         duration,
     })
+}
+
+fn clear_buffer(
+    decoder_done: &AtomicBool,
+    clear_buf: &AtomicBool,
+    running: &AtomicBool,
+    finished: &AtomicBool,
+) -> bool {
+    decoder_done.store(false, Ordering::Relaxed);
+
+    clear_buf.store(true, Ordering::Release);
+
+    while clear_buf.load(Ordering::Acquire) {
+        thread::park_timeout(Duration::from_millis(2));
+
+        if !running.load(Ordering::Relaxed) {
+            return false;
+        }
+    }
+
+    finished.store(false, Ordering::Relaxed);
+
+    true
 }
