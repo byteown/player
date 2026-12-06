@@ -27,6 +27,7 @@ pub struct Player {
     sample_rate: u32,
     sender: Sender<DecoderCommand>,
     handle: Option<JoinHandle<()>>,
+    duration: Option<Duration>,
 }
 impl Drop for Player {
     fn drop(&mut self) {
@@ -58,12 +59,19 @@ impl Player {
             .store(volume.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
     }
     pub fn seek(&self, value: std::time::Duration) {
-        let _ = self.sender.send(DecoderCommand::Seek(value));
+        if let Some(dur) = self.duration() {
+            let final_value = value.min(dur);
+
+            let _ = self.sender.send(DecoderCommand::Seek(final_value));
+        }
     }
     pub fn position(&self) -> Duration {
         let result: f64 = self.position.load(Ordering::Relaxed) as f64 / (self.sample_rate as f64);
 
         Duration::from_secs_f64(result)
+    }
+    pub fn duration(&self) -> Option<Duration> {
+        self.duration
     }
 }
 
@@ -86,6 +94,8 @@ pub fn start_playing(path: &Path) -> Result<Player, LibError> {
     let channels = supported_config.channels() as usize;
 
     let mut decoder = PartDecoder::open(path)?;
+
+    let duration = decoder.duration();
 
     if sample_rate != decoder.sample_rate() {
         return Err(LibError::SampleRateDiff {
@@ -252,5 +262,6 @@ pub fn start_playing(path: &Path) -> Result<Player, LibError> {
         position,
         sample_rate,
         handle: Some(generator_handle),
+        duration,
     })
 }

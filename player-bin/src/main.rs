@@ -13,8 +13,8 @@ enum KeyboardCommand {
     Louder,
     Quieter,
     Exit,
-    SeekTo,
-    SeekReset,
+    Forward,
+    Back,
     Position,
 }
 
@@ -64,8 +64,8 @@ fn main() -> Result<()> {
     println!("Pause: P");
     println!("Volume up: W");
     println!("Volume down: S");
-    println!("Seek to 1:00: J");
-    println!("Seek to 0:00: R");
+    println!("Forward +10 s: F");
+    println!("Back -10 s: B");
     println!("Get position: I");
     println!("Exit: Q");
 
@@ -96,11 +96,11 @@ fn main() -> Result<()> {
                     println!("Stopping");
                     break;
                 }
-                KeyboardCommand::SeekTo => {
-                    player.seek(Duration::from_secs(60));
+                KeyboardCommand::Forward => {
+                    player.seek(player.position() + Duration::from_secs(10));
                 }
-                KeyboardCommand::SeekReset => {
-                    player.seek(Duration::from_secs(0));
+                KeyboardCommand::Back => {
+                    player.seek(player.position().saturating_sub(Duration::from_secs(10)))
                 }
                 KeyboardCommand::Position => {
                     let position = player.position().as_secs();
@@ -108,8 +108,8 @@ fn main() -> Result<()> {
                     let played_minutes = position / 60;
                     let played_seconds = position % 60;
 
-                    if let Some(duration) = info.length_seconds {
-                        let dur = Duration::from_secs_f64(duration).as_secs();
+                    if let Some(duration) = player.duration() {
+                        let dur = duration.as_secs();
 
                         let duration_minutes = dur / 60;
                         let duration_seconds = dur % 60;
@@ -118,11 +118,9 @@ fn main() -> Result<()> {
                             "{:02}:{:02} / {:02}:{:02}",
                             played_minutes, played_seconds, duration_minutes, duration_seconds
                         );
-
-                        continue;
+                    } else {
+                        println!("{:02}:{:02} / --:--", played_minutes, played_seconds)
                     }
-
-                    println!("{:02}:{:02} / --:--", played_minutes, played_seconds)
                 }
             },
             Err(RecvTimeoutError::Timeout) => {}
@@ -147,8 +145,8 @@ fn check_keyboard_command(input: String) -> Option<KeyboardCommand> {
         "S" => Some(KeyboardCommand::Quieter),
         "P" => Some(KeyboardCommand::Pause),
         "Q" => Some(KeyboardCommand::Exit),
-        "J" => Some(KeyboardCommand::SeekTo),
-        "R" => Some(KeyboardCommand::SeekReset),
+        "F" => Some(KeyboardCommand::Forward),
+        "B" => Some(KeyboardCommand::Back),
         "I" => Some(KeyboardCommand::Position),
 
         _ => None,

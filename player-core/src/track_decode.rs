@@ -1,4 +1,4 @@
-use std::{ffi::OsStr, path::Path};
+use std::{ffi::OsStr, path::Path, time::Duration};
 
 use symphonia::{
     core::{
@@ -26,6 +26,7 @@ pub struct PartDecoder {
     sample_rate: u32,
     channels: usize,
     buf: Vec<f32>,
+    duration: Option<Duration>,
 }
 
 impl PartDecoder {
@@ -35,6 +36,11 @@ impl PartDecoder {
         let track = reader
             .default_track(TrackType::Audio)
             .ok_or(LibError::NoAudioTrack)?;
+
+        let time = track
+            .duration
+            .zip(track.time_base)
+            .and_then(|(duration, timebase)| timebase.calc_duration(duration));
 
         let track_codec_params = track.codec_params.as_ref().ok_or(LibError::NoCodecParams)?;
 
@@ -62,6 +68,7 @@ impl PartDecoder {
             sample_rate,
             channels,
             buf: vec![],
+            duration: time.map(|tm| Duration::from_secs_f64(tm.as_secs_f64())),
         })
     }
     pub fn next_part(&mut self) -> Result<Option<&[f32]>, LibError> {
@@ -116,6 +123,9 @@ impl PartDecoder {
         self.decoder.reset();
 
         Ok(())
+    }
+    pub fn duration(&self) -> Option<Duration> {
+        self.duration
     }
 }
 
