@@ -106,29 +106,14 @@ fn main() -> Result<()> {
                 }
                 KeyboardCommand::Forward => {
                     player.seek(player.position() + Duration::from_secs(10));
+                    print_position(&player);
                 }
                 KeyboardCommand::Back => {
-                    player.seek(player.position().saturating_sub(Duration::from_secs(10)))
+                    player.seek(player.position().saturating_sub(Duration::from_secs(10)));
+                    print_position(&player);
                 }
                 KeyboardCommand::Position => {
-                    let position = player.position().as_secs();
-
-                    let played_minutes = position / 60;
-                    let played_seconds = position % 60;
-
-                    if let Some(duration) = player.duration() {
-                        let dur = duration.as_secs();
-
-                        let duration_minutes = dur / 60;
-                        let duration_seconds = dur % 60;
-
-                        println!(
-                            "{:02}:{:02} / {:02}:{:02}",
-                            played_minutes, played_seconds, duration_minutes, duration_seconds
-                        );
-                    } else {
-                        println!("{:02}:{:02} / --:--", played_minutes, played_seconds)
-                    }
+                    print_position(&player);
                 }
                 KeyboardCommand::Next => {
                     println!("{:?}", info2);
@@ -166,5 +151,26 @@ fn check_keyboard_command(input: String) -> Option<KeyboardCommand> {
         "N" => Some(KeyboardCommand::Next),
 
         _ => None,
+    }
+}
+
+fn print_position(player: &Player) {
+    let position = player.position().as_secs();
+
+    let played_minutes = position / 60;
+    let played_seconds = position % 60;
+
+    if let Some(duration) = player.duration() {
+        let dur = duration.as_secs();
+
+        let duration_minutes = dur / 60;
+        let duration_seconds = dur % 60;
+
+        println!(
+            "{:02}:{:02} / {:02}:{:02}",
+            played_minutes, played_seconds, duration_minutes, duration_seconds
+        );
+    } else {
+        println!("{:02}:{:02} / --:--", played_minutes, played_seconds)
     }
 }
