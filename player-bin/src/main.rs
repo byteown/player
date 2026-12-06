@@ -15,6 +15,7 @@ enum KeyboardCommand {
     Exit,
     Forward,
     Back,
+    Next,
     Position,
 }
 
@@ -56,20 +57,23 @@ fn main() -> Result<()> {
     });
 
     let args: Vec<String> = std::env::args().collect();
-    let path = args.get(1).context("File path not provided")?;
+    let path1 = args.get(1).context("File path not provided")?;
+    let path2 = args.get(2).context("File path not provided")?;
 
-    let info = get_track_info(path.as_ref())?;
+    let info1 = get_track_info(path1.as_ref())?;
+    let info2 = get_track_info(path2.as_ref())?;
 
-    println!("{:?}", info);
+    println!("{:?}", info1);
     println!("Pause: P");
     println!("Volume up: W");
     println!("Volume down: S");
     println!("Forward +10 s: F");
     println!("Back -10 s: B");
     println!("Get position: I");
+    println!("Next track: N");
     println!("Exit: Q");
 
-    let player = start_playing(path.as_ref())?;
+    let mut player = start_playing(path1.as_ref())?;
 
     loop {
         match rx.recv_timeout(Duration::from_millis(100)) {
@@ -122,6 +126,15 @@ fn main() -> Result<()> {
                         println!("{:02}:{:02} / --:--", played_minutes, played_seconds)
                     }
                 }
+                KeyboardCommand::Next => {
+                    println!("{:?}", info2);
+
+                    let song = player.load(path2.as_ref());
+
+                    if let Err(e) = song {
+                        eprintln!("{e}");
+                    }
+                }
             },
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => break,
@@ -148,6 +161,7 @@ fn check_keyboard_command(input: String) -> Option<KeyboardCommand> {
         "F" => Some(KeyboardCommand::Forward),
         "B" => Some(KeyboardCommand::Back),
         "I" => Some(KeyboardCommand::Position),
+        "N" => Some(KeyboardCommand::Next),
 
         _ => None,
     }
