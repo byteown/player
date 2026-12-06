@@ -6,7 +6,7 @@ use std::{
 };
 
 use anyhow::{Context, Result};
-use player_core::{get_track_info, start_playing};
+use player_core::{Player, get_track_info};
 
 enum KeyboardCommand {
     Pause,
@@ -73,7 +73,11 @@ fn main() -> Result<()> {
     println!("Next track: N");
     println!("Exit: Q");
 
-    let mut player = start_playing(path1.as_ref())?;
+    let mut player = Player::new()?;
+
+    if let Err(e) = player.load(path1.as_ref()) {
+        eprintln!("{e}");
+    }
 
     loop {
         match rx.recv_timeout(Duration::from_millis(100)) {
@@ -129,9 +133,7 @@ fn main() -> Result<()> {
                 KeyboardCommand::Next => {
                     println!("{:?}", info2);
 
-                    let song = player.load(path2.as_ref());
-
-                    if let Err(e) = song {
+                    if let Err(e) = player.load(path2.as_ref()) {
                         eprintln!("{e}");
                     }
                 }

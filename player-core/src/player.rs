@@ -39,6 +39,204 @@ impl Drop for Player {
     }
 }
 impl Player {
+    pub fn new() -> Result<Player, LibError> {
+        let host = cpal::default_host();
+
+        let device = host
+            .default_output_device()
+            .ok_or(LibError::NoOutputDevice)?;
+
+        let supported_config = device
+            .default_output_config()
+            .map_err(LibError::NoDefaultOutputConfig)?;
+
+        let sample_rate = supported_config.sample_rate();
+        let channels = supported_config.channels() as usize;
+
+        let duration = None;
+
+        let config: StreamConfig = supported_config.into();
+
+        let capacity = config.sample_rate * config.channels as u32 / 2;
+        let (mut producer, mut consumer) = RingBuffer::<f32>::new(capacity as usize);
+
+        let running = Arc::new(AtomicBool::new(true));
+        let running_gen = Arc::clone(&running);
+
+        let decoder_done = Arc::new(AtomicBool::new(false));
+        let decoder_done_gen = Arc::clone(&decoder_done);
+
+        let finished = Arc::new(AtomicBool::new(false));
+        let finished_callback = Arc::clone(&finished);
+        let finished_gen = Arc::clone(&finished);
+
+        let paused = Arc::new(AtomicBool::new(false));
+        let paused_callback = Arc::clone(&paused);
+
+        let volume = Arc::new(AtomicU32::new(1.0_f32.to_bits()));
+        let volume_callback = Arc::clone(&volume);
+
+        let clear_buf = Arc::new(AtomicBool::new(false));
+        let clear_buf_gen = Arc::clone(&clear_buf);
+        let clear_buf_callback = Arc::clone(&clear_buf);
+
+        let position = Arc::new(AtomicU64::new(0));
+        let position_callback = Arc::clone(&position);
+        let position_gen = Arc::clone(&position);
+
+        let stream = device
+            .build_output_stream(
+                config,
+                move |data: &mut [f32], _: &cpal::OutputCallbackInfo| {
+                    let volume_value = f32::from_bits(volume_callback.load(Ordering::Relaxed));
+
+                    if clear_buf_callback.load(Ordering::Acquire) {
+                        if let Ok(n) = consumer.read_chunk(consumer.slots()) {
+                            n.commit_all();
+                        }
+                        clear_buf_callback.store(false, Ordering::Release);
+                    }
+
+                    if paused_callback.load(Ordering::Relaxed) {
+                        data.fill(0.0);
+                        return;
+                    }
+
+                    let mut samples_got = 0;
+
+                    for sample in data {
+                        match consumer.pop() {
+                            Ok(value) => {
+                                *sample = value * volume_value;
+
+                                samples_got += 1;
+                            }
+                            Err(_) => {
+                                *sample = 0.0;
+
+                                if decoder_done.load(Ordering::Acquire) {
+                                    finished_callback.store(true, Ordering::Relaxed);
+                                }
+                            }
+                        }
+                    }
+
+                    let value = samples_got / channels;
+                    position_callback.fetch_add(value as u64, Ordering::Relaxed);
+                },
+                move |_| {
+                    // TODO
+                },
+                None,
+            )
+            .map_err(LibError::Stream)?;
+
+        stream.play().map_err(LibError::Stream)?;
+
+        let (sender, receiver) = mpsc::channel::<DecoderCommand>();
+
+        let mut decoder_gen: Option<PartDecoder> = None;
+
+        let generator_handle = thread::spawn(move || {
+            let mut delayed_cmd: Option<DecoderCommand> = None;
+
+            'next: loop {
+                if let Ok(msg) = receiver.try_recv() {
+                    delayed_cmd = Some(msg);
+                }
+
+                if let Some(cmd) = delayed_cmd.take() {
+                    match cmd {
+                        DecoderCommand::Seek(duration) if let Some(dec) = decoder_gen.as_mut() => {
+                            if !clear_buffer(
+                                &decoder_done_gen,
+                                &clear_buf_gen,
+                                &running_gen,
+                                &finished_gen,
+                            ) {
+                                return;
+                            }
+
+                            let _ = dec.seek(duration);
+
+                            position_gen.store(
+                                (duration.as_secs_f64() * sample_rate as f64) as u64,
+                                Ordering::Relaxed,
+                            );
+                        }
+                        DecoderCommand::Seek(_) => {}
+                        DecoderCommand::Load(part_decoder) => {
+                            if !clear_buffer(
+                                &decoder_done_gen,
+                                &clear_buf_gen,
+                                &running_gen,
+                                &finished_gen,
+                            ) {
+                                return;
+                            }
+
+                            decoder_gen = Some(part_decoder);
+
+                            position_gen.store(0, Ordering::Relaxed);
+                        }
+                    }
+                }
+
+                match decoder_gen.as_mut().map(|dec| dec.next_part()) {
+                    Some(Ok(Some(part))) => {
+                        for &sample in part {
+                            loop {
+                                let result = producer.push(sample);
+
+                                if result.is_ok() {
+                                    break;
+                                }
+
+                                if let Ok(msg) = receiver.try_recv() {
+                                    delayed_cmd = Some(msg);
+                                    continue 'next;
+                                }
+
+                                if running_gen.load(Ordering::Relaxed) {
+                                    thread::park_timeout(Duration::from_millis(2));
+                                } else {
+                                    return;
+                                }
+                            }
+                        }
+                    }
+                    Some(Ok(None) | Err(_)) | None => {
+                        decoder_done_gen.store(true, Ordering::Release);
+
+                        loop {
+                            if let Ok(msg) = receiver.recv_timeout(Duration::from_millis(50)) {
+                                delayed_cmd = Some(msg);
+                                continue 'next;
+                            }
+
+                            if !running_gen.load(Ordering::Relaxed) {
+                                return;
+                            }
+                        }
+                    }
+                }
+            }
+        });
+
+        Ok(Player {
+            _stream: stream,
+            running,
+            finished,
+            paused,
+            volume,
+            sender,
+            position,
+            sample_rate,
+            channels,
+            handle: Some(generator_handle),
+            duration,
+        })
+    }
     pub fn is_finished(&self) -> bool {
         self.finished.load(Ordering::Relaxed)
     }
@@ -104,221 +302,6 @@ impl Player {
 enum DecoderCommand {
     Seek(Duration),
     Load(PartDecoder),
-}
-
-pub fn start_playing(path: &Path) -> Result<Player, LibError> {
-    let host = cpal::default_host();
-
-    let device = host
-        .default_output_device()
-        .ok_or(LibError::NoOutputDevice)?;
-
-    let supported_config = device
-        .default_output_config()
-        .map_err(LibError::NoDefaultOutputConfig)?;
-
-    let sample_rate = supported_config.sample_rate();
-    let channels = supported_config.channels() as usize;
-
-    let decoder = PartDecoder::open(path)?;
-
-    let duration = decoder.duration();
-
-    if sample_rate != decoder.sample_rate() {
-        return Err(LibError::SampleRateDiff {
-            expected: sample_rate,
-            got: decoder.sample_rate(),
-        });
-    }
-
-    if channels != decoder.channels() {
-        return Err(LibError::ChannelsDiff {
-            expected: channels,
-            got: decoder.channels(),
-        });
-    }
-
-    let config: StreamConfig = supported_config.into();
-
-    let capacity = config.sample_rate * config.channels as u32 / 2;
-    let (mut producer, mut consumer) = RingBuffer::<f32>::new(capacity as usize);
-
-    let running = Arc::new(AtomicBool::new(true));
-    let running_gen = Arc::clone(&running);
-
-    let decoder_done = Arc::new(AtomicBool::new(false));
-    let decoder_done_gen = Arc::clone(&decoder_done);
-
-    let finished = Arc::new(AtomicBool::new(false));
-    let finished_callback = Arc::clone(&finished);
-    let finished_gen = Arc::clone(&finished);
-
-    let paused = Arc::new(AtomicBool::new(false));
-    let paused_callback = Arc::clone(&paused);
-
-    let volume = Arc::new(AtomicU32::new(1.0_f32.to_bits()));
-    let volume_callback = Arc::clone(&volume);
-
-    let clear_buf = Arc::new(AtomicBool::new(false));
-    let clear_buf_gen = Arc::clone(&clear_buf);
-    let clear_buf_callback = Arc::clone(&clear_buf);
-
-    let position = Arc::new(AtomicU64::new(0));
-    let position_callback = Arc::clone(&position);
-    let position_gen = Arc::clone(&position);
-
-    let stream = device
-        .build_output_stream(
-            config,
-            move |data: &mut [f32], _: &cpal::OutputCallbackInfo| {
-                let volume_value = f32::from_bits(volume_callback.load(Ordering::Relaxed));
-
-                if clear_buf_callback.load(Ordering::Acquire) {
-                    if let Ok(n) = consumer.read_chunk(consumer.slots()) {
-                        n.commit_all();
-                    }
-                    clear_buf_callback.store(false, Ordering::Release);
-                }
-
-                if paused_callback.load(Ordering::Relaxed) {
-                    data.fill(0.0);
-                    return;
-                }
-
-                let mut samples_got = 0;
-
-                for sample in data {
-                    match consumer.pop() {
-                        Ok(value) => {
-                            *sample = value * volume_value;
-
-                            samples_got += 1;
-                        }
-                        Err(_) => {
-                            *sample = 0.0;
-
-                            if decoder_done.load(Ordering::Acquire) {
-                                finished_callback.store(true, Ordering::Relaxed);
-                            }
-                        }
-                    }
-                }
-
-                let value = samples_got / channels;
-                position_callback.fetch_add(value as u64, Ordering::Relaxed);
-            },
-            move |_| {
-                // TODO
-            },
-            None,
-        )
-        .map_err(LibError::Stream)?;
-
-    stream.play().map_err(LibError::Stream)?;
-
-    let (sender, receiver) = mpsc::channel::<DecoderCommand>();
-
-    let mut decoder_gen: Option<PartDecoder> = Some(decoder);
-
-    let generator_handle = thread::spawn(move || {
-        let mut delayed_cmd: Option<DecoderCommand> = None;
-
-        'next: loop {
-            if let Ok(msg) = receiver.try_recv() {
-                delayed_cmd = Some(msg);
-            }
-
-            if let Some(cmd) = delayed_cmd.take() {
-                match cmd {
-                    DecoderCommand::Seek(duration) if let Some(dec) = decoder_gen.as_mut() => {
-                        if !clear_buffer(
-                            &decoder_done_gen,
-                            &clear_buf_gen,
-                            &running_gen,
-                            &finished_gen,
-                        ) {
-                            return;
-                        }
-
-                        let _ = dec.seek(duration);
-
-                        position_gen.store(
-                            (duration.as_secs_f64() * sample_rate as f64) as u64,
-                            Ordering::Relaxed,
-                        );
-                    }
-                    DecoderCommand::Seek(_) => {}
-                    DecoderCommand::Load(part_decoder) => {
-                        if !clear_buffer(
-                            &decoder_done_gen,
-                            &clear_buf_gen,
-                            &running_gen,
-                            &finished_gen,
-                        ) {
-                            return;
-                        }
-
-                        decoder_gen = Some(part_decoder);
-
-                        position_gen.store(0, Ordering::Relaxed);
-                    }
-                }
-            }
-
-            match decoder_gen.as_mut().map(|dec| dec.next_part()) {
-                Some(Ok(Some(part))) => {
-                    for &sample in part {
-                        loop {
-                            let result = producer.push(sample);
-
-                            if result.is_ok() {
-                                break;
-                            }
-
-                            if let Ok(msg) = receiver.try_recv() {
-                                delayed_cmd = Some(msg);
-                                continue 'next;
-                            }
-
-                            if running_gen.load(Ordering::Relaxed) {
-                                thread::park_timeout(Duration::from_millis(2));
-                            } else {
-                                return;
-                            }
-                        }
-                    }
-                }
-                Some(Ok(None) | Err(_)) | None => {
-                    decoder_done_gen.store(true, Ordering::Release);
-
-                    loop {
-                        if let Ok(msg) = receiver.recv_timeout(Duration::from_millis(50)) {
-                            delayed_cmd = Some(msg);
-                            continue 'next;
-                        }
-
-                        if !running_gen.load(Ordering::Relaxed) {
-                            return;
-                        }
-                    }
-                }
-            }
-        }
-    });
-
-    Ok(Player {
-        _stream: stream,
-        running,
-        finished,
-        paused,
-        volume,
-        sender,
-        position,
-        sample_rate,
-        channels,
-        handle: Some(generator_handle),
-        duration,
-    })
 }
 
 fn clear_buffer(

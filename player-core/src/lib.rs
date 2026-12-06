@@ -3,7 +3,6 @@ mod player;
 mod track_decode;
 mod track_info;
 
-pub use player::start_playing;
 pub use track_info::get_track_info;
 
 pub use error::LibError;
