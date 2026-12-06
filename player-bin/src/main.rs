@@ -27,6 +27,12 @@ enum KeyboardStatus {
     Cmd,
 }
 
+enum QueueDirection {
+    Next,
+    Prev,
+    Current,
+}
+
 fn main() -> Result<()> {
     let (tx, rx) = mpsc::channel();
 
@@ -82,7 +88,7 @@ fn main() -> Result<()> {
 
     let mut player = Player::new()?;
 
-    if !try_load_track(&mut queue, &mut player, false, false) {
+    if !try_load_track(&mut queue, &mut player, QueueDirection::Current) {
         println!("Queue ended");
         return Ok(());
     }
@@ -124,23 +130,13 @@ fn main() -> Result<()> {
                     print_position(&player);
                 }
                 KeyboardCommand::Next => {
-                    if !try_load_track(&mut queue, &mut player, true, false) {
-                        println!("Queue ended");
-                        return Ok(());
-                    }
-
-                    if let Some(path) = queue.current_track() {
-                        println!("{:?}", get_track_info(path));
+                    if !try_load_track(&mut queue, &mut player, QueueDirection::Next) {
+                        println!("No next track");
                     }
                 }
                 KeyboardCommand::Prev => {
-                    if !try_load_track(&mut queue, &mut player, false, true) {
-                        println!("Queue ended");
-                        return Ok(());
-                    }
-
-                    if let Some(path) = queue.current_track() {
-                        println!("{:?}", get_track_info(path));
+                    if !try_load_track(&mut queue, &mut player, QueueDirection::Prev) {
+                        println!("No previous track");
                     }
                 }
             },
@@ -148,7 +144,7 @@ fn main() -> Result<()> {
             Err(RecvTimeoutError::Disconnected) => break,
         }
 
-        if player.is_finished() && !try_load_track(&mut queue, &mut player, true, false) {
+        if player.is_finished() && !try_load_track(&mut queue, &mut player, QueueDirection::Next) {
             println!("Queue ended");
             return Ok(());
         }
@@ -175,7 +171,7 @@ fn check_keyboard_command(input: String) -> Option<KeyboardCommand> {
         "B" => Some(KeyboardCommand::Back),
         "I" => Some(KeyboardCommand::Position),
         "/" => Some(KeyboardCommand::Next),
-        "," => Some(KeyboardCommand::Prev),
+        "." => Some(KeyboardCommand::Prev),
 
         _ => None,
     }
@@ -202,48 +198,24 @@ fn print_position(player: &Player) {
     }
 }
 
-fn try_load_track(queue: &mut Queue, player: &mut Player, next: bool, prev: bool) -> bool {
+fn try_load_track(queue: &mut Queue, player: &mut Player, option: QueueDirection) -> bool {
     loop {
-        if next {
-            match queue.next_track() {
-                Some(path) => {
-                    if let Err(e) = player.load(path) {
-                        eprintln!("{e}");
-                        continue;
-                    }
-                    return true;
-                }
-                None => {
-                    return false;
-                }
+        let path = match option {
+            QueueDirection::Next => queue.next_track(),
+            QueueDirection::Prev => queue.previous_track(),
+            QueueDirection::Current => queue.current_track(),
+        };
+
+        if let Some(p) = path {
+            if let Err(e) = player.load(p) {
+                eprintln!("{e}");
+                continue;
             }
-        } else if prev {
-            match queue.previous_track() {
-                Some(path) => {
-                    if let Err(e) = player.load(path) {
-                        eprintln!("{e}");
-                        continue;
-                    }
-                    return true;
-                }
-                None => {
-                    return false;
-                }
-            }
-        }
-        match queue.current_track() {
-            Some(path) => {
-                if let Err(e) = player.load(path) {
-                    eprintln!("{e}");
-                    break;
-                }
-                return true;
-            }
-            None => {
-                return false;
-            }
+
+            println!("{:?}", get_track_info(p));
+            return true;
+        } else {
+            return false;
         }
     }
-
-    false
 }
