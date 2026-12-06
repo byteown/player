@@ -103,14 +103,16 @@ fn main() -> Result<()> {
                     player.seek(Duration::from_secs(0));
                 }
                 KeyboardCommand::Position => {
-                    let played_minutes = player.position().as_secs() / 60;
-                    let played_seconds = player.position().as_secs() % 60;
+                    let position = player.position().as_secs();
+
+                    let played_minutes = position / 60;
+                    let played_seconds = position % 60;
 
                     if let Some(duration) = info.length_seconds {
-                        let dur = Duration::from_secs_f64(duration);
+                        let dur = Duration::from_secs_f64(duration).as_secs();
 
-                        let duration_minutes = dur.as_secs() / 60;
-                        let duration_seconds = dur.as_secs() % 60;
+                        let duration_minutes = dur / 60;
+                        let duration_seconds = dur % 60;
 
                         println!(
                             "{:02}:{:02} / {:02}:{:02}",
