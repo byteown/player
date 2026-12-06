@@ -214,7 +214,7 @@ pub fn start_playing(path: &Path) -> Result<Player, LibError> {
                         let _ = decoder.seek(duration);
 
                         position_gen
-                            .store(duration.as_secs() * sample_rate as u64, Ordering::Relaxed);
+                            .store((duration.as_secs_f64() * sample_rate as f64) as u64, Ordering::Relaxed);
                     }
                 }
             }
