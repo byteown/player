@@ -1,12 +1,13 @@
 use std::{
     io::{self, Error},
+    path::PathBuf,
     sync::mpsc::{self, RecvTimeoutError},
     thread,
     time::Duration,
 };
 
-use anyhow::{Context, Result};
-use player_core::{Player, get_track_info};
+use anyhow::{Result, bail};
+use player_core::{Player, Queue, get_track_info};
 
 enum KeyboardCommand {
     Pause,
@@ -16,6 +17,7 @@ enum KeyboardCommand {
     Forward,
     Back,
     Next,
+    Prev,
     Position,
 }
 
@@ -56,27 +58,33 @@ fn main() -> Result<()> {
         }
     });
 
-    let args: Vec<String> = std::env::args().collect();
-    let path1 = args.get(1).context("File path not provided")?;
-    let path2 = args.get(2).context("File path not provided")?;
+    let mut path_vec: Vec<PathBuf> = vec![];
 
-    let info1 = get_track_info(path1.as_ref())?;
-    let info2 = get_track_info(path2.as_ref())?;
+    for arg in std::env::args().skip(1) {
+        path_vec.push(PathBuf::from(arg));
+    }
 
-    println!("{:?}", info1);
+    if path_vec.is_empty() {
+        bail!("Track list is empty!")
+    }
+
+    let mut queue = Queue::new(path_vec);
+
     println!("Pause: P");
     println!("Volume up: W");
     println!("Volume down: S");
     println!("Forward +10 s: F");
     println!("Back -10 s: B");
     println!("Get position: I");
-    println!("Next track: N");
+    println!("Next track: /");
+    println!("Prev track: .");
     println!("Exit: Q");
 
     let mut player = Player::new()?;
 
-    if let Err(e) = player.load(path1.as_ref()) {
-        eprintln!("{e}");
+    if !try_load_track(&mut queue, &mut player, false, false) {
+        println!("Queue ended");
+        return Ok(());
     }
 
     loop {
@@ -116,15 +124,33 @@ fn main() -> Result<()> {
                     print_position(&player);
                 }
                 KeyboardCommand::Next => {
-                    println!("{:?}", info2);
+                    if !try_load_track(&mut queue, &mut player, true, false) {
+                        println!("Queue ended");
+                        return Ok(());
+                    }
 
-                    if let Err(e) = player.load(path2.as_ref()) {
-                        eprintln!("{e}");
+                    if let Some(path) = queue.current_track() {
+                        println!("{:?}", get_track_info(path));
+                    }
+                }
+                KeyboardCommand::Prev => {
+                    if !try_load_track(&mut queue, &mut player, false, true) {
+                        println!("Queue ended");
+                        return Ok(());
+                    }
+
+                    if let Some(path) = queue.current_track() {
+                        println!("{:?}", get_track_info(path));
                     }
                 }
             },
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => break,
+        }
+
+        if player.is_finished() && !try_load_track(&mut queue, &mut player, true, false) {
+            println!("Queue ended");
+            return Ok(());
         }
     }
 
@@ -148,7 +174,8 @@ fn check_keyboard_command(input: String) -> Option<KeyboardCommand> {
         "F" => Some(KeyboardCommand::Forward),
         "B" => Some(KeyboardCommand::Back),
         "I" => Some(KeyboardCommand::Position),
-        "N" => Some(KeyboardCommand::Next),
+        "/" => Some(KeyboardCommand::Next),
+        "," => Some(KeyboardCommand::Prev),
 
         _ => None,
     }
@@ -173,4 +200,50 @@ fn print_position(player: &Player) {
     } else {
         println!("{:02}:{:02} / --:--", played_minutes, played_seconds)
     }
+}
+
+fn try_load_track(queue: &mut Queue, player: &mut Player, next: bool, prev: bool) -> bool {
+    loop {
+        if next {
+            match queue.next_track() {
+                Some(path) => {
+                    if let Err(e) = player.load(path) {
+                        eprintln!("{e}");
+                        continue;
+                    }
+                    return true;
+                }
+                None => {
+                    return false;
+                }
+            }
+        } else if prev {
+            match queue.previous_track() {
+                Some(path) => {
+                    if let Err(e) = player.load(path) {
+                        eprintln!("{e}");
+                        continue;
+                    }
+                    return true;
+                }
+                None => {
+                    return false;
+                }
+            }
+        }
+        match queue.current_track() {
+            Some(path) => {
+                if let Err(e) = player.load(path) {
+                    eprintln!("{e}");
+                    break;
+                }
+                return true;
+            }
+            None => {
+                return false;
+            }
+        }
+    }
+
+    false
 }
