@@ -3,7 +3,7 @@ use std::{ffi::OsStr, path::Path, time::Duration};
 use symphonia::{
     core::{
         codecs::audio::AudioDecoder,
-        formats::{FormatOptions, FormatReader, SeekMode, SeekTo, TrackType, probe::Hint},
+        formats::{FormatOptions, FormatReader, SeekMode, SeekTo, Track, TrackType, probe::Hint},
         io::MediaSourceStream,
         meta::MetadataOptions,
         units::Time,
@@ -37,10 +37,7 @@ impl PartDecoder {
             .default_track(TrackType::Audio)
             .ok_or(LibError::NoAudioTrack)?;
 
-        let time = track
-            .duration
-            .zip(track.time_base)
-            .and_then(|(duration, timebase)| timebase.calc_duration(duration));
+        let duration = get_duration(track);
 
         let track_codec_params = track.codec_params.as_ref().ok_or(LibError::NoCodecParams)?;
 
@@ -68,7 +65,7 @@ impl PartDecoder {
             sample_rate,
             channels,
             buf: vec![],
-            duration: time.map(|tm| Duration::from_secs_f64(tm.as_secs_f64())),
+            duration,
         })
     }
     pub fn next_part(&mut self) -> Result<Option<&[f32]>, LibError> {
@@ -149,4 +146,13 @@ pub(crate) fn get_format_reader(path: &Path) -> Result<Box<dyn FormatReader>, Li
         .map_err(LibError::Probing)?;
 
     Ok(probe)
+}
+
+pub(crate) fn get_duration(track: &Track) -> Option<Duration> {
+    let time = track
+        .duration
+        .zip(track.time_base)
+        .and_then(|(duration, timebase)| timebase.calc_duration(duration));
+
+    time.map(|tm| Duration::from_secs_f64(tm.as_secs_f64()))
 }

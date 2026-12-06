@@ -58,7 +58,7 @@ impl Player {
         self.volume
             .store(volume.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
     }
-    pub fn seek(&self, value: std::time::Duration) {
+    pub fn seek(&self, value: Duration) {
         if let Some(dur) = self.duration() {
             let final_value = value.min(dur);
 
@@ -213,8 +213,10 @@ pub fn start_playing(path: &Path) -> Result<Player, LibError> {
                         }
                         let _ = decoder.seek(duration);
 
-                        position_gen
-                            .store((duration.as_secs_f64() * sample_rate as f64) as u64, Ordering::Relaxed);
+                        position_gen.store(
+                            (duration.as_secs_f64() * sample_rate as f64) as u64,
+                            Ordering::Relaxed,
+                        );
                     }
                 }
             }

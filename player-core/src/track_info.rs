@@ -2,7 +2,10 @@ use std::path::Path;
 
 use symphonia::{core::formats::TrackType, default::get_codecs};
 
-use crate::{error::LibError, track_decode::get_format_reader};
+use crate::{
+    error::LibError,
+    track_decode::{get_duration, get_format_reader},
+};
 
 #[derive(Debug)]
 pub struct TrackInfo {
@@ -19,14 +22,11 @@ pub fn get_track_info(path: &Path) -> Result<TrackInfo, LibError> {
         .default_track(TrackType::Audio)
         .ok_or(LibError::NoAudioTrack)?;
 
+    let duration = get_duration(track);
+
     let track_codec_params = track.codec_params.as_ref().ok_or(LibError::NoCodecParams)?;
 
     let track_audio_codec_params = track_codec_params.audio().ok_or(LibError::NoAudio)?;
-
-    let time = track
-        .duration
-        .zip(track.time_base)
-        .and_then(|(duration, timebase)| timebase.calc_duration(duration));
 
     let channels = &track_audio_codec_params.channels;
 
@@ -37,7 +37,7 @@ pub fn get_track_info(path: &Path) -> Result<TrackInfo, LibError> {
             .map(|audio_decoder| audio_decoder.codec.info.long_name.to_string()),
         sample_rate: track_audio_codec_params.sample_rate,
         channels: channels.as_ref().map(|ch| ch.count()),
-        length_seconds: time.map(|tm| tm.as_secs_f64()),
+        length_seconds: duration.map(|dur| dur.as_secs_f64()),
     };
 
     Ok(info)
