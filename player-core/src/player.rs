@@ -63,6 +63,8 @@ impl Player {
             let final_value = value.min(dur);
 
             let _ = self.sender.send(DecoderCommand::Seek(final_value));
+        } else {
+            let _ = self.sender.send(DecoderCommand::Seek(value));
         }
     }
     pub fn position(&self) -> Duration {
