@@ -147,14 +147,14 @@ pub fn start_playing(path: &Path) -> Result<Player, LibError> {
                     return;
                 }
 
-                let mut frames_got = 0;
+                let mut samples_got = 0;
 
                 for sample in data {
                     match consumer.pop() {
                         Ok(value) => {
                             *sample = value * volume_value;
 
-                            frames_got += 1;
+                            samples_got += 1;
                         }
                         Err(_) => {
                             *sample = 0.0;
@@ -166,7 +166,7 @@ pub fn start_playing(path: &Path) -> Result<Player, LibError> {
                     }
                 }
 
-                let value = frames_got / channels;
+                let value = samples_got / channels;
                 position_callback.fetch_add(value as u64, Ordering::Relaxed);
             },
             move |_| {
