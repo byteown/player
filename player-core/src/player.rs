@@ -95,7 +95,7 @@ pub fn start_playing(path: &Path) -> Result<Player, LibError> {
     let sample_rate = supported_config.sample_rate();
     let channels = supported_config.channels() as usize;
 
-    let mut decoder = PartDecoder::open(path)?;
+    let decoder = PartDecoder::open(path)?;
 
     let duration = decoder.duration();
 
@@ -115,7 +115,7 @@ pub fn start_playing(path: &Path) -> Result<Player, LibError> {
 
     let config: StreamConfig = supported_config.into();
 
-    let capacity = decoder.sample_rate() * decoder.channels() as u32 / 2;
+    let capacity = config.sample_rate * config.channels as u32 / 2;
     let (mut producer, mut consumer) = RingBuffer::<f32>::new(capacity as usize);
 
     let running = Arc::new(AtomicBool::new(true));
@@ -193,6 +193,8 @@ pub fn start_playing(path: &Path) -> Result<Player, LibError> {
 
     let (sender, receiver) = mpsc::channel::<DecoderCommand>();
 
+    let mut decoder_gen: Option<PartDecoder> = Some(decoder);
+
     let generator_handle = thread::spawn(move || {
         let mut delayed_cmd: Option<DecoderCommand> = None;
 
@@ -218,7 +220,9 @@ pub fn start_playing(path: &Path) -> Result<Player, LibError> {
 
                         finished_gen.store(false, Ordering::Relaxed);
 
-                        let _ = decoder.seek(duration);
+                        if let Some(dec) = decoder_gen.as_mut() {
+                            let _ = dec.seek(duration);
+                        }
 
                         position_gen.store(
                             (duration.as_secs_f64() * sample_rate as f64) as u64,
@@ -228,40 +232,42 @@ pub fn start_playing(path: &Path) -> Result<Player, LibError> {
                 }
             }
 
-            match decoder.next_part() {
-                Ok(Some(part)) => {
-                    for &sample in part {
-                        loop {
-                            let result = producer.push(sample);
+            if let Some(dec) = decoder_gen.as_mut() {
+                match dec.next_part() {
+                    Ok(Some(part)) => {
+                        for &sample in part {
+                            loop {
+                                let result = producer.push(sample);
 
-                            if result.is_ok() {
-                                break;
+                                if result.is_ok() {
+                                    break;
+                                }
+
+                                if let Ok(msg) = receiver.try_recv() {
+                                    delayed_cmd = Some(msg);
+                                    continue 'next;
+                                }
+
+                                if running_gen.load(Ordering::Relaxed) {
+                                    thread::park_timeout(Duration::from_millis(2));
+                                } else {
+                                    return;
+                                }
                             }
+                        }
+                    }
+                    Ok(None) | Err(_) => {
+                        decoder_done_gen.store(true, Ordering::Release);
 
-                            if let Ok(msg) = receiver.try_recv() {
+                        loop {
+                            if let Ok(msg) = receiver.recv_timeout(Duration::from_millis(50)) {
                                 delayed_cmd = Some(msg);
                                 continue 'next;
                             }
 
-                            if running_gen.load(Ordering::Relaxed) {
-                                thread::park_timeout(Duration::from_millis(2));
-                            } else {
+                            if !running_gen.load(Ordering::Relaxed) {
                                 return;
                             }
-                        }
-                    }
-                }
-                Ok(None) | Err(_) => {
-                    decoder_done_gen.store(true, Ordering::Release);
-
-                    loop {
-                        if let Ok(msg) = receiver.recv_timeout(Duration::from_millis(50)) {
-                            delayed_cmd = Some(msg);
-                            continue 'next;
-                        }
-
-                        if !running_gen.load(Ordering::Relaxed) {
-                            return;
                         }
                     }
                 }
