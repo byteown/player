@@ -205,7 +205,7 @@ pub fn start_playing(path: &Path) -> Result<Player, LibError> {
 
             if let Some(cmd) = delayed_cmd.take() {
                 match cmd {
-                    DecoderCommand::Seek(duration) => {
+                    DecoderCommand::Seek(duration) if let Some(dec) = decoder_gen.as_mut() => {
                         decoder_done_gen.store(false, Ordering::Relaxed);
 
                         clear_buf_gen.store(true, Ordering::Release);
@@ -220,54 +220,51 @@ pub fn start_playing(path: &Path) -> Result<Player, LibError> {
 
                         finished_gen.store(false, Ordering::Relaxed);
 
-                        if let Some(dec) = decoder_gen.as_mut() {
-                            let _ = dec.seek(duration);
-                        }
+                        let _ = dec.seek(duration);
 
                         position_gen.store(
                             (duration.as_secs_f64() * sample_rate as f64) as u64,
                             Ordering::Relaxed,
                         );
                     }
+                    DecoderCommand::Seek(_) => {}
                 }
             }
 
-            if let Some(dec) = decoder_gen.as_mut() {
-                match dec.next_part() {
-                    Ok(Some(part)) => {
-                        for &sample in part {
-                            loop {
-                                let result = producer.push(sample);
-
-                                if result.is_ok() {
-                                    break;
-                                }
-
-                                if let Ok(msg) = receiver.try_recv() {
-                                    delayed_cmd = Some(msg);
-                                    continue 'next;
-                                }
-
-                                if running_gen.load(Ordering::Relaxed) {
-                                    thread::park_timeout(Duration::from_millis(2));
-                                } else {
-                                    return;
-                                }
-                            }
-                        }
-                    }
-                    Ok(None) | Err(_) => {
-                        decoder_done_gen.store(true, Ordering::Release);
-
+            match decoder_gen.as_mut().map(|dec| dec.next_part()) {
+                Some(Ok(Some(part))) => {
+                    for &sample in part {
                         loop {
-                            if let Ok(msg) = receiver.recv_timeout(Duration::from_millis(50)) {
+                            let result = producer.push(sample);
+
+                            if result.is_ok() {
+                                break;
+                            }
+
+                            if let Ok(msg) = receiver.try_recv() {
                                 delayed_cmd = Some(msg);
                                 continue 'next;
                             }
 
-                            if !running_gen.load(Ordering::Relaxed) {
+                            if running_gen.load(Ordering::Relaxed) {
+                                thread::park_timeout(Duration::from_millis(2));
+                            } else {
                                 return;
                             }
+                        }
+                    }
+                }
+                Some(Ok(None) | Err(_)) | None => {
+                    decoder_done_gen.store(true, Ordering::Release);
+
+                    loop {
+                        if let Ok(msg) = receiver.recv_timeout(Duration::from_millis(50)) {
+                            delayed_cmd = Some(msg);
+                            continue 'next;
+                        }
+
+                        if !running_gen.load(Ordering::Relaxed) {
+                            return;
                         }
                     }
                 }
