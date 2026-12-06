@@ -9,9 +9,9 @@ mod queue_tests {
     fn empty_queue() {
         let mut queue = Queue::new(vec![]);
 
-        queue.next();
-        queue.previous();
-        queue.current();
+        assert_eq!(queue.next_track(), None);
+        assert_eq!(queue.previous_track(), None);
+        assert_eq!(queue.current_track(), None);
     }
 
     #[test]
@@ -20,14 +20,14 @@ mod queue_tests {
 
         let mut queue = Queue::new(paths);
 
-        queue.next();
-        queue.next();
-        queue.next();
-        queue.next();
-        queue.next();
+        queue.next_track();
+        queue.next_track();
+        queue.next_track();
+        queue.next_track();
+        queue.next_track();
 
-        assert_eq!(queue.next(), None);
-        assert_eq!(queue.current().unwrap(), "3")
+        assert_eq!(queue.next_track(), None);
+        assert_eq!(queue.current_track().unwrap(), "3")
     }
 
     #[test]
@@ -36,13 +36,13 @@ mod queue_tests {
 
         let mut queue = Queue::new(paths);
 
-        queue.previous();
-        queue.previous();
-        queue.previous();
-        queue.previous();
-        queue.previous();
+        queue.previous_track();
+        queue.previous_track();
+        queue.previous_track();
+        queue.previous_track();
+        queue.previous_track();
 
-        assert_eq!(queue.previous(), None);
-        assert_eq!(queue.current().unwrap(), "1")
+        assert_eq!(queue.previous_track(), None);
+        assert_eq!(queue.current_track().unwrap(), "1")
     }
 }
