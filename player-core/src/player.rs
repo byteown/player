@@ -29,6 +29,7 @@ pub struct Player {
     sender: Sender<DecoderCommand>,
     handle: Option<JoinHandle<()>>,
     duration: Option<Duration>,
+    decoder_done: Arc<AtomicBool>,
 }
 impl Drop for Player {
     fn drop(&mut self) {
@@ -64,6 +65,7 @@ impl Player {
         let running_gen = Arc::clone(&running);
 
         let decoder_done = Arc::new(AtomicBool::new(false));
+        let decoder_done_callback = Arc::clone(&decoder_done);
         let decoder_done_gen = Arc::clone(&decoder_done);
 
         let finished = Arc::new(AtomicBool::new(false));
@@ -114,7 +116,7 @@ impl Player {
                             Err(_) => {
                                 *sample = 0.0;
 
-                                if decoder_done.load(Ordering::Acquire) {
+                                if decoder_done_callback.load(Ordering::Acquire) {
                                     finished_callback.store(true, Ordering::Relaxed);
                                 }
                             }
@@ -235,6 +237,7 @@ impl Player {
             channels,
             handle: Some(generator_handle),
             duration,
+            decoder_done,
         })
     }
     pub fn is_finished(&self) -> bool {
@@ -292,6 +295,9 @@ impl Player {
         }
 
         self.duration = decoder.duration();
+
+        self.decoder_done.store(false, Ordering::Relaxed);
+        self.finished.store(false, Ordering::Relaxed);
 
         let _ = self.sender.send(DecoderCommand::Load(decoder));
 
