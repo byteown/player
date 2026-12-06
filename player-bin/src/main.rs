@@ -198,7 +198,7 @@ fn print_position(player: &Player) {
     }
 }
 
-fn try_load_track(queue: &mut Queue, player: &mut Player, option: QueueDirection) -> bool {
+fn try_load_track(queue: &mut Queue, player: &mut Player, mut option: QueueDirection) -> bool {
     loop {
         let path = match option {
             QueueDirection::Next => queue.next_track(),
@@ -209,6 +209,11 @@ fn try_load_track(queue: &mut Queue, player: &mut Player, option: QueueDirection
         if let Some(p) = path {
             if let Err(e) = player.load(p) {
                 eprintln!("{e}");
+
+                if matches!(option, QueueDirection::Current) {
+                    option = QueueDirection::Next;
+                }
+
                 continue;
             }
 
