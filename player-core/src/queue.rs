@@ -11,14 +11,14 @@ impl Queue {
             current_index: 0,
         }
     }
-    pub fn current(&self) -> Option<&Path> {
+    pub fn current_track(&self) -> Option<&Path> {
         if self.path_list.is_empty() {
             return None;
         }
 
         Some(self.path_list[self.current_index].as_path())
     }
-    pub fn next(&mut self) -> Option<&Path> {
+    pub fn next_track(&mut self) -> Option<&Path> {
         if self.path_list.is_empty() {
             return None;
         }
@@ -29,15 +29,15 @@ impl Queue {
 
         self.current_index += 1;
 
-        self.current()
+        self.current_track()
     }
-    pub fn previous(&mut self) -> Option<&Path> {
+    pub fn previous_track(&mut self) -> Option<&Path> {
         if self.current_index == 0 {
             return None;
         }
 
         self.current_index -= 1;
 
-        self.current()
+        self.current_track()
     }
 }
