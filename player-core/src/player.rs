@@ -122,7 +122,7 @@ pub fn start_playing(path: &Path) -> Result<Player, LibError> {
     let running_gen = Arc::clone(&running);
 
     let decoder_done = Arc::new(AtomicBool::new(false));
-    let decoder_done_callback = Arc::clone(&decoder_done);
+    let decoder_done_gen = Arc::clone(&decoder_done);
 
     let finished = Arc::new(AtomicBool::new(false));
     let finished_callback = Arc::clone(&finished);
@@ -204,6 +204,8 @@ pub fn start_playing(path: &Path) -> Result<Player, LibError> {
             if let Some(cmd) = delayed_cmd.take() {
                 match cmd {
                     DecoderCommand::Seek(duration) => {
+                        decoder_done_gen.store(false, Ordering::Relaxed);
+
                         clear_buf_gen.store(true, Ordering::Release);
 
                         while clear_buf_gen.load(Ordering::Acquire) {
@@ -215,8 +217,6 @@ pub fn start_playing(path: &Path) -> Result<Player, LibError> {
                         }
 
                         finished_gen.store(false, Ordering::Relaxed);
-
-                        decoder_done_callback.store(false, Ordering::Relaxed);
 
                         let _ = decoder.seek(duration);
 
@@ -252,7 +252,7 @@ pub fn start_playing(path: &Path) -> Result<Player, LibError> {
                     }
                 }
                 Ok(None) | Err(_) => {
-                    decoder_done_callback.store(true, Ordering::Release);
+                    decoder_done_gen.store(true, Ordering::Release);
 
                     loop {
                         if let Ok(msg) = receiver.recv_timeout(Duration::from_millis(50)) {
@@ -260,9 +260,7 @@ pub fn start_playing(path: &Path) -> Result<Player, LibError> {
                             continue 'next;
                         }
 
-                        if running_gen.load(Ordering::Relaxed) {
-                            continue;
-                        } else {
+                        if !running_gen.load(Ordering::Relaxed) {
                             return;
                         }
                     }
