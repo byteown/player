@@ -126,6 +126,7 @@ pub fn start_playing(path: &Path) -> Result<Player, LibError> {
 
     let finished = Arc::new(AtomicBool::new(false));
     let finished_callback = Arc::clone(&finished);
+    let finished_gen = Arc::clone(&finished);
 
     let paused = Arc::new(AtomicBool::new(false));
     let paused_callback = Arc::clone(&paused);
@@ -204,6 +205,7 @@ pub fn start_playing(path: &Path) -> Result<Player, LibError> {
                 match cmd {
                     DecoderCommand::Seek(duration) => {
                         clear_buf_gen.store(true, Ordering::Release);
+
                         while clear_buf_gen.load(Ordering::Acquire) {
                             thread::park_timeout(Duration::from_millis(2));
 
@@ -211,6 +213,11 @@ pub fn start_playing(path: &Path) -> Result<Player, LibError> {
                                 return;
                             }
                         }
+
+                        finished_gen.store(false, Ordering::Relaxed);
+
+                        decoder_done_callback.store(false, Ordering::Relaxed);
+
                         let _ = decoder.seek(duration);
 
                         position_gen.store(
@@ -244,13 +251,21 @@ pub fn start_playing(path: &Path) -> Result<Player, LibError> {
                         }
                     }
                 }
-                Ok(None) => {
+                Ok(None) | Err(_) => {
                     decoder_done_callback.store(true, Ordering::Release);
-                    return;
-                }
-                Err(_) => {
-                    decoder_done_callback.store(true, Ordering::Release);
-                    return;
+
+                    loop {
+                        if let Ok(msg) = receiver.recv_timeout(Duration::from_millis(50)) {
+                            delayed_cmd = Some(msg);
+                            continue 'next;
+                        }
+
+                        if running_gen.load(Ordering::Relaxed) {
+                            continue;
+                        } else {
+                            return;
+                        }
+                    }
                 }
             }
         }

@@ -71,7 +71,7 @@ fn main() -> Result<()> {
 
     let player = start_playing(path.as_ref())?;
 
-    while !player.is_finished() {
+    loop {
         match rx.recv_timeout(Duration::from_millis(100)) {
             Ok(cmd) => match cmd {
                 KeyboardCommand::Pause => {
