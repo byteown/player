@@ -12,6 +12,25 @@ pub enum Service {
     YouTube,
 }
 
+impl Service {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Spotify => "spotify",
+            Self::YandexMusic => "yandex_music",
+            Self::YouTube => "youtube",
+        }
+    }
+
+    pub fn from_str(value: &str) -> Option<Self> {
+        match value {
+            "spotify" => Some(Self::Spotify),
+            "yandex_music" => Some(Self::YandexMusic),
+            "youtube" => Some(Self::YouTube),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Deserialize, Serialize)]
 pub struct Track {
     pub service: Service,
@@ -52,8 +71,8 @@ struct ChangeRequest {
 
 #[derive(Serialize)]
 pub struct Changed {
-    library: Library,
-    conflict: bool,
+    pub library: Library,
+    pub conflict: bool,
 }
 
 #[derive(Clone, Copy, Debug, Serialize)]
@@ -62,6 +81,8 @@ pub enum ClientError {
     InvalidCredentials,
     InvalidRegistration,
     LoginUnavailable,
+    GuestNoticeRequired,
+    GuestUnavailable,
     SignedOut,
     InvalidTrack,
     Unavailable,

@@ -1,6 +1,6 @@
 # Audio player
 
-Rust audio player for personal use. The desktop app plays local files and provides a private Liked Songs playlist backed by the local account server. The CLI plays local files, opens service links and lists videos from public YouTube playlists.
+Rust audio player for personal use. The desktop app plays local files and provides a Liked Songs playlist that can be stored on the device or synced through an account. The CLI plays local files, opens service links and lists videos from public YouTube playlists.
 
 ```sh
 cargo build --locked

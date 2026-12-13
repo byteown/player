@@ -16,6 +16,7 @@ tauri-build = "2"
 
 [dependencies]
 player-core = {path = "../player-core"}
+rusqlite = { version = "0.44.0", features = ["bundled"] }
 serde = { version = "1.0.230", features = ["derive"] }
 tauri = "2"
 tauri-plugin-dialog = { version = "2", default-features = false, features = ["xdg-portal"] }

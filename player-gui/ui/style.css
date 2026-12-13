@@ -168,6 +168,7 @@ main { min-width: 0; }
 .sync-state { display: inline-flex; align-items: center; gap: 7px; font-size: 13px; }
 .sync-state::before { content: ""; height: 7px; width: 7px; border-radius: 50%; background: #76cfad; }
 .sync-state[data-offline]::before { background: #f2ad82; }
+.sync-state[data-local]::before { background: #a4b1b8; }
 
 .collection { max-width: 1250px; margin: auto; padding: 26px clamp(17px, 3.4vw, 42px) 48px; }
 .summary {
@@ -295,6 +296,9 @@ dialog::backdrop { background: #090e10be; }
 .dialog-header { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
 .dialog-header h2 { margin: 0; font-size: 22px; }
 .dialog-header .plain { padding: 1px 9px; font-size: 23px; }
+.dialog-copy { margin: 12px 0 16px; color: var(--muted); }
+.dialog-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin-top: 16px; }
+.settings-account { margin: 15px 0; overflow-wrap: anywhere; font-weight: 650; }
 .visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 
 .local-player {

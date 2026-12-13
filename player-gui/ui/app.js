@@ -5,6 +5,8 @@ const $ = (id) => document.getElementById(id);
 const signinForm = $("signin-form");
 const addForm = $("add-form");
 const addDialog = $("add-dialog");
+const guestNotice = $("guest-notice");
+const settingsDialog = $("settings-dialog");
 const providers = {
   spotify: "Spotify",
   yandex_music: "Яндекс Музыка",
@@ -14,6 +16,7 @@ const errors = {
   invalid_credentials: "Проверь логин и пароль.",
   invalid_registration: "Проверь требования к логину и паролю.",
   login_unavailable: "Не удалось создать аккаунт с таким логином. Выбери другой или войди.",
+  guest_unavailable: "Не удалось открыть локальную библиотеку. Попробуй ещё раз.",
   signed_out: "Сессия истекла. Войди снова.",
   invalid_track: "Проверь название и ссылку на трек Spotify, Яндекс Музыки или YouTube.",
   unavailable: "Сервер недоступен. Проверь подключение и повтори.",
@@ -28,8 +31,10 @@ const pageSize = 100;
 let library = null;
 let service = "all";
 let visibleLimit = pageSize;
-let busy = false;
+let busy = true;
 let registering = false;
+let guestMode = false;
+let returningToGuest = false;
 
 function message(id, text = "") {
   const element = $(id);
@@ -43,14 +48,19 @@ function status(text, offline = false) {
     element.textContent = text;
   }
   element.toggleAttribute("data-offline", offline);
+  element.toggleAttribute("data-local", guestMode);
 }
 
-function showSignin(text = "") {
+function showSignin(text = "", createAccount = false, fromGuest = false) {
   library = null;
+  guestMode = false;
+  returningToGuest = fromGuest;
   if (addDialog.open) addDialog.close();
+  if (settingsDialog.open) settingsDialog.close();
   $("workspace").hidden = true;
   $("signin").hidden = false;
-  setRegistration(false);
+  $("continue-guest").textContent = fromGuest ? "Вернуться к гостевой библиотеке" : "Пользоваться без аккаунта";
+  setRegistration(createAccount);
   message("signin-error", text);
   signinForm.elements.login.focus();
 }
@@ -82,14 +92,17 @@ function setRegistration(enabled) {
   }
 }
 
-function showLibrary(login, newLibrary) {
+function showLibrary(login, newLibrary, local = false) {
+  library = null;
+  guestMode = local;
+  returningToGuest = false;
   service = "all";
   visibleLimit = pageSize;
   $("search").value = "";
   document.querySelectorAll(".filter").forEach((button) => {
     button.setAttribute("aria-pressed", String(button.dataset.service === service));
   });
-  $("avatar").textContent = login[0].toLocaleUpperCase("ru");
+  $("avatar").textContent = local ? "Г" : login[0].toLocaleUpperCase("ru");
   $("account-name").textContent = login;
   $("signin").hidden = true;
   $("workspace").hidden = false;
@@ -103,7 +116,7 @@ function setLibrary(newLibrary) {
     library = newLibrary;
     render();
   }
-  status("Синхронизировано");
+  status(guestMode ? "На этом устройстве" : "Синхронизировано");
 }
 
 function render() {
@@ -118,9 +131,13 @@ function render() {
   $("results").hidden = filtered.length === 0;
   $("empty").hidden = filtered.length !== 0;
   $("empty-title").textContent = count ? "Ничего не найдено" : "Пока нет лайкнутых треков";
-  $("empty-copy").textContent = count
-    ? "Измени запрос или выбери другой сервис."
-    : "Добавь трек по ссылке. Он появится на каждом устройстве с этим аккаунтом.";
+  if (count) {
+    $("empty-copy").textContent = "Измени запрос или выбери другой сервис.";
+  } else {
+    $("empty-copy").textContent = guestMode
+      ? "Добавь трек по ссылке, чтобы сохранить его здесь."
+      : "Добавь трек по ссылке. Он появится на каждом устройстве с этим аккаунтом.";
+  }
   const rows = document.createDocumentFragment();
   for (const track of filtered.slice(0, visibleLimit)) {
     rows.append(trackRow(track));
@@ -183,10 +200,12 @@ async function change(command, values, target) {
   busy = true;
   message(target);
   try {
-    const result = await invoke(command, { revision: library.revision, ...values });
+    const result = await invoke(command, { revision: library.revision, local: guestMode, ...values });
     setLibrary(result.library);
     if (result.conflict) {
-      message(target, "Плейлист обновился на другом устройстве. Проверь изменения и повтори действие.");
+      message(target, guestMode
+        ? "Плейлист изменился в другом окне. Проверь изменения и повтори действие."
+        : "Плейлист обновился на другом устройстве. Проверь изменения и повтори действие.");
       return false;
     }
     return true;
@@ -208,12 +227,12 @@ async function refresh(announce = false) {
     status("Обновление…");
   }
   try {
-    setLibrary(await invoke("library"));
+    setLibrary(await invoke("library", { local: guestMode }));
   } catch (error) {
     if (error === "signed_out") {
       showSignin(errors.signed_out);
     } else {
-      status("Нет связи", true);
+      status(guestMode ? "Локальная библиотека недоступна" : "Нет связи", true);
       if (announce) message("library-message", errors[error] ?? errors.unexpected);
     }
   } finally {
@@ -228,6 +247,33 @@ $("toggle-auth").addEventListener("click", () => {
   message("signin-error");
   signinForm.elements.login.focus();
 });
+
+async function enterGuest(confirmed) {
+  if (busy) return;
+  busy = true;
+  $("accept-guest").disabled = true;
+  $("continue-guest").disabled = true;
+  message(guestNotice.open ? "guest-error" : "signin-error");
+  try {
+    const localLibrary = await invoke("enter_guest", { confirmed });
+    if (guestNotice.open) guestNotice.close();
+    showLibrary("Без аккаунта", localLibrary, true);
+  } catch (error) {
+    if (error === "guest_notice_required" && !guestNotice.open) {
+      message("guest-error");
+      guestNotice.showModal();
+    } else {
+      message(guestNotice.open ? "guest-error" : "signin-error", errors[error] ?? errors.unexpected);
+    }
+  } finally {
+    $("accept-guest").disabled = false;
+    $("continue-guest").disabled = false;
+    busy = false;
+  }
+}
+
+$("continue-guest").addEventListener("click", () => enterGuest(false));
+$("accept-guest").addEventListener("click", () => enterGuest(true));
 
 signinForm.addEventListener("submit", async (event) => {
   event.preventDefault();
@@ -261,7 +307,16 @@ signinForm.addEventListener("submit", async (event) => {
   fields.confirmation.value = "";
   try {
     const command = registering ? "register_account" : "sign_in";
-    showLibrary(login, await invoke(command, { login, password }));
+    const accountLibrary = await invoke(command, { login, password });
+    const fromGuest = returningToGuest;
+    showLibrary(login, accountLibrary);
+    if (fromGuest) {
+      try {
+        await invoke("leave_guest");
+      } catch {
+        message("library-message", "Вход выполнен. Не удалось сохранить режим запуска на этом устройстве.");
+      }
+    }
   } catch (error) {
     message("signin-error", errors[error] ?? errors.unexpected);
     (error === "login_unavailable" ? fields.login : fields.password).focus();
@@ -272,8 +327,23 @@ signinForm.addEventListener("submit", async (event) => {
   }
 });
 
+$("open-settings").addEventListener("click", () => {
+  if (!library || busy) return;
+  $("settings-account").textContent = guestMode ? "Без аккаунта" : $("account-name").textContent;
+  $("settings-local-note").hidden = !guestMode;
+  $("settings-auth").hidden = !guestMode;
+  $("signout").hidden = guestMode;
+  settingsDialog.showModal();
+});
+$("settings-signin").addEventListener("click", () => {
+  if (guestMode && !busy) showSignin("", false, true);
+});
+$("settings-register").addEventListener("click", () => {
+  if (guestMode && !busy) showSignin("", true, true);
+});
+
 $("signout").addEventListener("click", async () => {
-  if (busy) return;
+  if (busy || guestMode) return;
   busy = true;
   showSignin();
   try {
@@ -326,5 +396,21 @@ addForm.addEventListener("submit", async (event) => {
 
 window.addEventListener("focus", () => refresh());
 setInterval(() => {
-  if (!document.hidden) refresh();
+  if (!document.hidden && !guestMode) refresh();
 }, 12_000);
+
+async function restoreGuest() {
+  try {
+    if (await invoke("guest_active")) {
+      showLibrary("Без аккаунта", await invoke("enter_guest", { confirmed: false }), true);
+    } else {
+      showSignin();
+    }
+  } catch (error) {
+    showSignin(errors[error] ?? errors.unexpected);
+  } finally {
+    busy = false;
+  }
+}
+
+restoreGuest();

@@ -1,14 +1,16 @@
 mod audio;
 mod client;
+mod guest;
 mod links;
 
 use std::sync::Arc;
 
-use tauri::{AppHandle, State};
+use tauri::{AppHandle, Manager, State};
 use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_opener::OpenerExt;
 
 use crate::client::{Change, Changed, Client, ClientError, Library, Service};
+use crate::guest::Guest;
 
 #[tauri::command]
 async fn choose_audio(
@@ -71,36 +73,81 @@ async fn sign_out(client: State<'_, Arc<Client>>) -> Result<(), ClientError> {
 }
 
 #[tauri::command]
-async fn library(client: State<'_, Arc<Client>>) -> Result<Library, ClientError> {
-    request(client, Client::library).await
+async fn guest_active(guest: State<'_, Arc<Guest>>) -> Result<bool, ClientError> {
+    request(guest, Guest::active).await
+}
+
+#[tauri::command]
+async fn enter_guest(
+    guest: State<'_, Arc<Guest>>,
+    confirmed: bool,
+) -> Result<Library, ClientError> {
+    request(guest, move |guest| guest.enter(confirmed)).await
+}
+
+#[tauri::command]
+async fn leave_guest(guest: State<'_, Arc<Guest>>) -> Result<(), ClientError> {
+    request(guest, Guest::leave).await
+}
+
+#[tauri::command]
+async fn library(
+    client: State<'_, Arc<Client>>,
+    guest: State<'_, Arc<Guest>>,
+    local: bool,
+) -> Result<Library, ClientError> {
+    if local {
+        request(guest, Guest::library).await
+    } else {
+        request(client, Client::library).await
+    }
 }
 
 #[tauri::command]
 async fn add_track(
     client: State<'_, Arc<Client>>,
+    guest: State<'_, Arc<Guest>>,
+    local: bool,
     revision: i64,
     link: String,
     title: String,
     artist: String,
 ) -> Result<Changed, ClientError> {
     let track = links::from_link(&link, &title, &artist)?;
-    request(client, move |client| {
-        client.change(revision, Change::Like { track })
-    })
-    .await
+    change_library(client, guest, local, revision, Change::Like { track }).await
 }
 
 #[tauri::command]
 async fn remove_track(
     client: State<'_, Arc<Client>>,
+    guest: State<'_, Arc<Guest>>,
+    local: bool,
     revision: i64,
     service: Service,
     track_id: String,
 ) -> Result<Changed, ClientError> {
-    request(client, move |client| {
-        client.change(revision, Change::Unlike { service, track_id })
-    })
+    change_library(
+        client,
+        guest,
+        local,
+        revision,
+        Change::Unlike { service, track_id },
+    )
     .await
+}
+
+async fn change_library(
+    client: State<'_, Arc<Client>>,
+    guest: State<'_, Arc<Guest>>,
+    local: bool,
+    revision: i64,
+    change: Change,
+) -> Result<Changed, ClientError> {
+    if local {
+        request(guest, move |guest| guest.change(revision, change)).await
+    } else {
+        request(client, move |client| client.change(revision, change)).await
+    }
 }
 
 #[tauri::command]
@@ -111,12 +158,12 @@ fn open_track(app: AppHandle, service: Service, track_id: String) -> Result<(), 
         .map_err(|_| ClientError::Unexpected)
 }
 
-async fn request<T: Send + 'static>(
-    client: State<'_, Arc<Client>>,
-    operation: impl FnOnce(&Client) -> Result<T, ClientError> + Send + 'static,
+async fn request<S: Send + Sync + 'static, T: Send + 'static>(
+    state: State<'_, Arc<S>>,
+    operation: impl FnOnce(&S) -> Result<T, ClientError> + Send + 'static,
 ) -> Result<T, ClientError> {
-    let client = Arc::clone(client.inner());
-    tauri::async_runtime::spawn_blocking(move || operation(&client))
+    let state = Arc::clone(state.inner());
+    tauri::async_runtime::spawn_blocking(move || operation(&state))
         .await
         .map_err(|_| ClientError::Unexpected)?
 }
@@ -133,10 +180,21 @@ pub fn run() {
         .manage(audio)
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
+        .setup(|app| {
+            let path = match std::env::var_os("PLAYER_GUI_GUEST_DB") {
+                Some(path) => path.into(),
+                None => app.path().app_local_data_dir()?.join("guest.sqlite3"),
+            };
+            app.manage(Arc::new(Guest::new(path)));
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
             sign_in,
             register_account,
             sign_out,
+            guest_active,
+            enter_guest,
+            leave_guest,
             library,
             add_track,
             remove_track,

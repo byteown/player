@@ -10,7 +10,7 @@
   <script src="playback.js" defer></script>
 </head>
 <body>
-  <section id="signin" class="signin">
+  <section id="signin" class="signin" hidden>
     <div class="signin-card">
       <div class="brand"><span class="brand-mark" aria-hidden="true"></span>Player</div>
       <h1 id="auth-title">Вход в Player</h1>
@@ -32,7 +32,7 @@
       </form>
       <div class="auth-actions">
         <button id="toggle-auth" class="plain auth-toggle" type="button">Создать аккаунт</button>
-        <button class="secondary open-audio" type="button">Открыть аудиофайлы</button>
+        <button id="continue-guest" class="secondary" type="button">Пользоваться без аккаунта</button>
       </div>
     </div>
   </section>
@@ -47,7 +47,7 @@
       <div class="account">
         <span id="avatar" class="avatar" aria-hidden="true"></span>
         <span id="account-name"></span>
-        <button id="signout" class="plain" aria-label="Выйти из аккаунта">Выйти</button>
+        <button id="open-settings" class="plain" type="button">Настройки</button>
       </div>
     </aside>
 
@@ -99,6 +99,32 @@
       </section>
     </main>
   </div>
+
+  <dialog id="guest-notice" aria-labelledby="guest-title" aria-describedby="guest-description">
+    <header class="dialog-header">
+      <h2 id="guest-title">Пользоваться без аккаунта</h2>
+    </header>
+    <p id="guest-description" class="dialog-copy">«Лайкнутые» будут храниться только на этом устройстве. Синхронизация между устройствами в гостевом режиме недоступна.</p>
+    <p id="guest-error" class="form-message" role="alert" hidden></p>
+    <form class="dialog-actions" method="dialog">
+      <button class="secondary" value="cancel">Отмена</button>
+      <button id="accept-guest" class="primary" type="button">Продолжить</button>
+    </form>
+  </dialog>
+
+  <dialog id="settings-dialog" aria-labelledby="settings-title">
+    <form method="dialog" class="dialog-header">
+      <h2 id="settings-title">Настройки</h2>
+      <button class="plain" aria-label="Закрыть">×</button>
+    </form>
+    <p id="settings-account" class="settings-account"></p>
+    <p id="settings-local-note" class="dialog-copy" hidden>Твои гостевые лайки останутся в библиотеке на этом устройстве.</p>
+    <div id="settings-auth" class="dialog-actions" hidden>
+      <button id="settings-signin" class="secondary" type="button">Войти</button>
+      <button id="settings-register" class="primary" type="button">Создать аккаунт</button>
+    </div>
+    <button id="signout" class="secondary" type="button" aria-label="Выйти из аккаунта" hidden>Выйти</button>
+  </dialog>
 
   <dialog id="add-dialog" aria-labelledby="add-title">
     <form id="add-form">
