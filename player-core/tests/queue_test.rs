@@ -45,4 +45,16 @@ mod queue_tests {
         assert_eq!(queue.previous_track(), None);
         assert_eq!(queue.current_track().unwrap(), "1")
     }
+
+    #[test]
+    fn tentative_navigation_keeps_the_current_track() {
+        let queue = Queue::new(vec!["1".into(), "2".into()]);
+        let mut candidate = queue.clone();
+
+        assert!(candidate.has_next_track());
+        assert_eq!(candidate.next_track().unwrap(), "2");
+        assert!(!candidate.has_next_track());
+        assert!(candidate.has_previous_track());
+        assert_eq!(queue.current_track().unwrap(), "1");
+    }
 }

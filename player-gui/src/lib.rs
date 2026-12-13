@@ -1,12 +1,51 @@
+mod audio;
 mod client;
 mod links;
 
 use std::sync::Arc;
 
 use tauri::{AppHandle, State};
+use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_opener::OpenerExt;
 
 use crate::client::{Change, Changed, Client, ClientError, Library, Service};
+
+#[tauri::command]
+async fn choose_audio(
+    app: AppHandle,
+    playback: State<'_, audio::Playback>,
+) -> Result<Option<audio::Snapshot>, &'static str> {
+    let files = tauri::async_runtime::spawn_blocking(move || {
+        app.dialog()
+            .file()
+            .set_title("Открыть аудиофайлы")
+            .add_filter(
+                "Аудиофайлы",
+                &["flac", "mp3", "wav", "ogg", "m4a", "aac", "aiff"],
+            )
+            .blocking_pick_files()
+    })
+    .await
+    .map_err(|_| "Не удалось открыть диалог выбора файлов.")?;
+    let Some(files) = files else {
+        return Ok(None);
+    };
+    let paths = files
+        .into_iter()
+        .map(|file| file.into_path())
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|_| "Выбранный файл недоступен по локальному пути.")?;
+
+    playback.open(paths).await.map(Some)
+}
+
+#[tauri::command]
+async fn playback(
+    player: State<'_, audio::Playback>,
+    control: audio::Control,
+) -> Result<audio::Snapshot, &'static str> {
+    player.control(control).await
+}
 
 #[tauri::command]
 async fn sign_in(
@@ -78,8 +117,12 @@ pub fn run() {
     let base_url = std::env::var("PLAYER_GUI_SERVER_URL")
         .unwrap_or_else(|_| "http://127.0.0.1:8080".to_owned());
     let client = Client::new(&base_url).expect("Invalid PLAYER_GUI_SERVER_URL");
+    let paths = std::env::args_os().skip(1).map(Into::into).collect();
+    let audio = audio::Playback::start(paths).expect("Could not start local playback");
     tauri::Builder::default()
         .manage(Arc::new(client))
+        .manage(audio)
+        .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .invoke_handler(tauri::generate_handler![
             sign_in,
@@ -87,7 +130,9 @@ pub fn run() {
             library,
             add_track,
             remove_track,
-            open_track
+            open_track,
+            choose_audio,
+            playback
         ])
         .run(tauri::generate_context!())
         .expect("Could not start Player");

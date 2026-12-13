@@ -16,8 +16,8 @@
 
 Поиск по 10 000 записям в релизном Tauri показал медиану 15,4 мс и максимум 20,4 мс на 20 событиях ввода после трёх разогревочных. Замер включает фильтрацию и принудительный перерасчёт раскладки. Задержка до вывода кадра и плавность прокрутки не измерялись.
 
-## Выбор оболочки
+## Решение по оболочке
 
-Главное различие в этом замере — память в простое на экране входа. На повторных запусках окно Tauri появлялось раньше. В следующем сравнении стоит подключить к Slint тот же клиент и проверить поиск, прокрутку, переключение трека и расход памяти с заполненной библиотекой на слабом ПК.
+Главное различие в этом замере — память в простое на экране входа. На повторных запусках окно Tauri появлялось раньше. По итогам обсуждения проект остаётся на Tauri с текущим интерфейсом. Дальнейшие замеры проверят поиск, прокрутку, переключение трека и расход памяти с заполненной библиотекой на слабом ПК.
 
-Для основного окна кандидат — Slint с программным рендерером под Windows и Linux. Для Android и iOS нужно отдельно проверить сборку, ввод и управление воспроизведением. Документированный способ сборки Slint для iOS использует Winit и Skia. [Рендереры Slint](https://docs.slint.dev/latest/docs/slint/guide/backends-and-renderers/backend_winit/) · [Slint для Android](https://docs.slint.dev/latest/docs/slint/guide/platforms/mobile/android/) · [Slint для iOS](https://docs.slint.dev/latest/docs/slint/guide/platforms/mobile/ios/)
+В прототипе Slint для Windows использовался программный рендерер. Документированный способ сборки Slint для iOS использует Winit и Skia. [Рендереры Slint](https://docs.slint.dev/latest/docs/slint/guide/backends-and-renderers/backend_winit/) · [Slint для Android](https://docs.slint.dev/latest/docs/slint/guide/platforms/mobile/android/) · [Slint для iOS](https://docs.slint.dev/latest/docs/slint/guide/platforms/mobile/ios/)

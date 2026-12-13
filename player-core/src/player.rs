@@ -10,7 +10,7 @@ use std::{
 };
 
 use cpal::{
-    StreamConfig,
+    Device, StreamConfig,
     traits::{DeviceTrait, HostTrait, StreamTrait},
 };
 use rtrb::RingBuffer;
@@ -41,25 +41,35 @@ impl Drop for Player {
 }
 impl Player {
     pub fn new() -> Result<Player, LibError> {
-        let host = cpal::default_host();
+        let (device, config) = default_output()?;
+        Self::with_output(device, config)
+    }
 
-        let device = host
-            .default_output_device()
-            .ok_or(LibError::NoOutputDevice)?;
+    pub fn from_track(path: &Path) -> Result<Player, LibError> {
+        let decoder = PartDecoder::open(path)?;
+        let (device, mut config) = default_output()?;
+        config.sample_rate = decoder.sample_rate();
+        if !can_map_channels(decoder.channels(), usize::from(config.channels)) {
+            config.channels = u16::try_from(decoder.channels()).map_err(|_| LibError::Channels)?;
+        }
+        let mut player = Self::with_output(device, config)?;
+        player.load_decoder(decoder)?;
+        Ok(player)
+    }
 
-        let supported_config = device
-            .default_output_config()
-            .map_err(LibError::NoDefaultOutputConfig)?;
-
-        let sample_rate = supported_config.sample_rate();
-        let channels = supported_config.channels() as usize;
-
-        let duration = None;
-
-        let config: StreamConfig = supported_config.into();
-
-        let capacity = config.sample_rate * config.channels as u32 / 2;
-        let (mut producer, mut consumer) = RingBuffer::<f32>::new(capacity as usize);
+    fn with_output(device: Device, config: StreamConfig) -> Result<Player, LibError> {
+        let sample_rate = config.sample_rate;
+        let channels = usize::from(config.channels);
+        if sample_rate == 0 {
+            return Err(LibError::SampleRate);
+        }
+        if channels == 0 {
+            return Err(LibError::Channels);
+        }
+        let half_second = u64::from(sample_rate) * u64::from(config.channels) / 2;
+        let capacity =
+            (half_second.clamp(channels as u64, 1_048_576) as usize / channels) * channels;
+        let (mut producer, mut consumer) = RingBuffer::<f32>::new(capacity);
 
         let running = Arc::new(AtomicBool::new(true));
         let running_gen = Arc::clone(&running);
@@ -141,6 +151,7 @@ impl Player {
 
         let generator_handle = thread::spawn(move || {
             let mut delayed_cmd: Option<DecoderCommand> = None;
+            let mut mapped = Vec::new();
 
             'next: loop {
                 if let Ok(msg) = receiver.try_recv() {
@@ -184,8 +195,13 @@ impl Player {
                     }
                 }
 
-                match decoder_gen.as_mut().map(|dec| dec.next_part()) {
-                    Some(Ok(Some(part))) => {
+                match decoder_gen.as_mut().map(|dec| {
+                    let input_channels = dec.channels();
+                    dec.next_part()
+                        .map(|part| part.map(|part| (part, input_channels)))
+                }) {
+                    Some(Ok(Some((part, input_channels)))) => {
+                        let part = map_channels(part, input_channels, channels, &mut mapped);
                         for &sample in part {
                             loop {
                                 let result = producer.push(sample);
@@ -236,7 +252,7 @@ impl Player {
             sample_rate,
             channels,
             handle: Some(generator_handle),
-            duration,
+            duration: None,
             decoder_done,
         })
     }
@@ -278,8 +294,10 @@ impl Player {
         self.duration
     }
     pub fn load(&mut self, path: &Path) -> Result<(), LibError> {
-        let decoder = PartDecoder::open(path)?;
+        self.load_decoder(PartDecoder::open(path)?)
+    }
 
+    fn load_decoder(&mut self, decoder: PartDecoder) -> Result<(), LibError> {
         if self.sample_rate != decoder.sample_rate() {
             return Err(LibError::SampleRateDiff {
                 expected: self.sample_rate,
@@ -287,7 +305,7 @@ impl Player {
             });
         }
 
-        if self.channels != decoder.channels() {
+        if !can_map_channels(decoder.channels(), self.channels) {
             return Err(LibError::ChannelsDiff {
                 expected: self.channels,
                 got: decoder.channels(),
@@ -303,6 +321,44 @@ impl Player {
 
         Ok(())
     }
+}
+
+fn default_output() -> Result<(Device, StreamConfig), LibError> {
+    let device = cpal::default_host()
+        .default_output_device()
+        .ok_or(LibError::NoOutputDevice)?;
+    let config = device
+        .default_output_config()
+        .map_err(LibError::NoDefaultOutputConfig)?;
+    Ok((device, config.into()))
+}
+
+fn can_map_channels(input: usize, output: usize) -> bool {
+    input == output || matches!((input, output), (1, 2) | (2, 1))
+}
+
+fn map_channels<'a>(
+    samples: &'a [f32],
+    input: usize,
+    output: usize,
+    mapped: &'a mut Vec<f32>,
+) -> &'a [f32] {
+    if input == output {
+        return samples;
+    }
+    mapped.clear();
+    if input == 1 {
+        mapped.extend(samples.iter().flat_map(|&sample| [sample, sample]));
+    } else {
+        mapped.extend(
+            samples
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|[left, right]| left * 0.5 + right * 0.5),
+        );
+    }
+    mapped
 }
 
 enum DecoderCommand {
@@ -331,4 +387,26 @@ fn clear_buffer(
     finished.store(false, Ordering::Relaxed);
 
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn maps_mono_to_stereo_and_stereo_to_mono() {
+        let mut mapped = Vec::new();
+        assert_eq!(
+            map_channels(&[0.25, -0.5], 1, 2, &mut mapped),
+            &[0.25, 0.25, -0.5, -0.5]
+        );
+        assert_eq!(
+            map_channels(&[0.75, 0.25, 0.25, -0.25], 2, 1, &mut mapped),
+            &[0.5, 0.0]
+        );
+        assert_eq!(
+            map_channels(&[0.75, 0.25], 2, 2, &mut mapped),
+            &[0.75, 0.25]
+        );
+    }
 }

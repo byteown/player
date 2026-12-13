@@ -7,6 +7,7 @@
   <title>Player</title>
   <link rel="stylesheet" href="style.css">
   <script src="app.js" defer></script>
+  <script src="playback.js" defer></script>
 </head>
 <body>
   <section id="signin" class="signin">
@@ -20,6 +21,7 @@
         <button class="primary" type="submit">Войти</button>
         <p id="signin-error" class="form-message" role="alert" hidden></p>
       </form>
+      <button class="secondary open-audio" type="button">Открыть аудиофайлы</button>
     </div>
   </section>
 
@@ -28,6 +30,7 @@
       <div class="brand"><span class="brand-mark" aria-hidden="true"></span>Player</div>
       <nav aria-label="Библиотека">
         <span class="nav-item" aria-current="page"><span aria-hidden="true">♥</span> Лайкнутые</span>
+        <button class="plain open-audio" type="button">Открыть файлы</button>
       </nav>
       <div class="account">
         <span id="avatar" class="avatar" aria-hidden="true"></span>
@@ -40,6 +43,7 @@
       <header class="topbar">
         <span>Библиотека</span>
         <div class="sync">
+          <button class="secondary compact open-audio mobile-open" type="button">Открыть файлы</button>
           <span id="sync-state" class="sync-state" role="status">Синхронизировано</span>
           <button id="refresh" class="secondary compact" type="button">Обновить</button>
         </div>
@@ -97,5 +101,33 @@
       <button class="primary" type="submit">Добавить в «Лайкнутые»</button>
     </form>
   </dialog>
+
+  <section id="local-player" class="local-player" aria-label="Локальный плеер" hidden>
+    <div class="local-layout">
+      <div class="now-playing">
+        <span class="now-icon" aria-hidden="true">♪</span>
+        <div>
+          <strong id="local-title"></strong>
+          <span id="local-status" class="muted"></span>
+        </div>
+      </div>
+      <div class="transport">
+        <button id="local-prev" class="plain" type="button" aria-label="Предыдущий трек" title="Предыдущий трек">⏮</button>
+        <button id="local-toggle" class="primary" type="button" aria-label="Пауза">Ⅱ</button>
+        <button id="local-next" class="plain" type="button" aria-label="Следующий трек" title="Следующий трек">⏭</button>
+      </div>
+      <div class="timeline">
+        <span id="local-elapsed">0:00</span>
+        <input id="local-seek" type="range" min="0" max="1" step="0.1" value="0" aria-label="Позиция воспроизведения">
+        <span id="local-duration">—</span>
+      </div>
+      <label class="volume">
+        <span aria-hidden="true">Громкость</span>
+        <input id="local-volume" type="range" min="0" max="1" step="0.01" value="1" aria-label="Громкость">
+      </label>
+      <button id="local-close" class="plain" type="button" aria-label="Закрыть локальный плеер" title="Закрыть локальный плеер">×</button>
+    </div>
+    <p id="local-message" class="form-message" role="status" hidden></p>
+  </section>
 </body>
 </html>

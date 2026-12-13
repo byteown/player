@@ -1,0 +1,114 @@
+"use strict";
+
+const localSeek = $("local-seek");
+const localVolume = $("local-volume");
+const localToggle = $("local-toggle");
+let localPlayback = null;
+let playbackAction = 0;
+let playbackRequests = 0;
+let pollingPlayback = false;
+let choosingAudio = false;
+
+function localTime(seconds) {
+  const total = Math.floor(seconds);
+  return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, "0")}`;
+}
+
+function localText(element, text) {
+  if (element.textContent !== text) element.textContent = text;
+}
+
+function renderPlayback(snapshot, error = "") {
+  localPlayback = snapshot;
+  const notice = error || snapshot?.message || "";
+  const hasTrack = !!snapshot?.title;
+  $("local-player").hidden = !hasTrack && !notice;
+  if ($("local-message").textContent !== notice) message("local-message", notice);
+  if ($("local-player").hidden) return;
+
+  const stopped = !hasTrack || snapshot.finished;
+  localText($("local-title"), snapshot?.title || "Локальный плеер");
+  localText($("local-status"), stopped ? (hasTrack ? "Очередь завершена" : "") : "Локальный файл");
+  $("local-prev").disabled = !snapshot?.has_previous;
+  $("local-next").disabled = !snapshot?.has_next;
+  localToggle.disabled = !hasTrack;
+  const canPlay = stopped || snapshot.paused;
+  const toggleLabel = canPlay ? "Воспроизвести" : "Пауза";
+  localText(localToggle, canPlay ? "▶" : "Ⅱ");
+  localToggle.setAttribute("aria-label", toggleLabel);
+  localToggle.title = toggleLabel;
+
+  const duration = snapshot?.duration;
+  localSeek.disabled = stopped || !(duration > 0);
+  const position = snapshot?.position || 0;
+  if (!localSeek.matches(":active")) {
+    localSeek.max = duration > 0 ? duration : 1;
+    localSeek.value = position;
+    localText($("local-elapsed"), localTime(position));
+  }
+  localText($("local-duration"), duration == null ? "—" : localTime(duration));
+  if (!localVolume.matches(":active")) localVolume.value = snapshot?.volume ?? 1;
+  localVolume.disabled = !hasTrack;
+}
+
+async function controlPlayback(type, value = {}) {
+  const action = ++playbackAction;
+  playbackRequests++;
+  try {
+    const snapshot = await invoke("playback", { control: { type, ...value } });
+    if (action === playbackAction) renderPlayback(snapshot);
+  } catch (error) {
+    if (action === playbackAction) renderPlayback(localPlayback, String(error));
+  } finally {
+    playbackRequests--;
+  }
+}
+
+async function refreshPlayback() {
+  if (pollingPlayback || choosingAudio || playbackRequests) return;
+  pollingPlayback = true;
+  const action = playbackAction;
+  try {
+    const snapshot = await invoke("playback", { control: { type: "status" } });
+    if (action === playbackAction) renderPlayback(snapshot);
+  } catch (error) {
+    if (action === playbackAction) renderPlayback(localPlayback, String(error));
+  } finally {
+    pollingPlayback = false;
+  }
+}
+
+for (const button of document.querySelectorAll(".open-audio")) {
+  button.addEventListener("click", async () => {
+    if (choosingAudio) return;
+    choosingAudio = true;
+    button.disabled = true;
+    const action = ++playbackAction;
+    try {
+      const snapshot = await invoke("choose_audio");
+      if (snapshot && action === playbackAction) renderPlayback(snapshot);
+    } catch (error) {
+      if (action === playbackAction) renderPlayback(localPlayback, String(error));
+    } finally {
+      choosingAudio = false;
+      button.disabled = false;
+      button.focus();
+    }
+  });
+}
+
+$("local-prev").addEventListener("click", () => controlPlayback("previous"));
+$("local-next").addEventListener("click", () => controlPlayback("next"));
+$("local-close").addEventListener("click", () => controlPlayback("close"));
+localToggle.addEventListener("click", () => controlPlayback("toggle_pause"));
+localSeek.addEventListener("input", () => localText($("local-elapsed"), localTime(localSeek.valueAsNumber)));
+localSeek.addEventListener("change", () => controlPlayback("seek", { seconds: localSeek.valueAsNumber }));
+localVolume.addEventListener("change", () => controlPlayback("volume", { value: localVolume.valueAsNumber }));
+
+refreshPlayback();
+window.addEventListener("focus", () => {
+  if (localPlayback?.title) refreshPlayback();
+});
+setInterval(() => {
+  if (localPlayback?.title && !localPlayback.finished && !document.hidden) refreshPlayback();
+}, 500);
