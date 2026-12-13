@@ -7,3 +7,7 @@ license.workspace = true
 [dependencies]
 anyhow = "1.0.104"
 player-core = {path = "../player-core"}
+open = "5.4.5"
+serde = { version = "1.0.230", features = ["derive"] }
+ureq = { version = "3.6.0", features = ["json"] }
+url = "2.5.9"

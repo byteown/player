@@ -1,4 +1,8 @@
+mod services;
+mod youtube;
+
 use std::{
+    ffi::OsStr,
     io::{self, Error},
     path::PathBuf,
     sync::mpsc::{self, RecvTimeoutError},
@@ -34,6 +38,41 @@ enum QueueDirection {
 }
 
 fn main() -> Result<()> {
+    let mut args = std::env::args_os().skip(1);
+    let first = args.next();
+
+    if let Some(command @ ("--open" | "--youtube-playlist")) =
+        first.as_deref().and_then(OsStr::to_str)
+    {
+        let Some(value) = args.next() else {
+            bail!("Usage: player-bin {command} <URL>");
+        };
+        if args.next().is_some() {
+            bail!("Usage: player-bin {command} <URL>");
+        }
+        let Some(value) = value.to_str() else {
+            bail!("The URL must be valid UTF-8");
+        };
+        let (service, url) = services::parse_url(value)?;
+
+        if command == "--open" {
+            return services::open_url(service, &url);
+        }
+        if service != services::Service::YouTube {
+            bail!("Expected a YouTube playlist URL");
+        }
+        return youtube::print_playlist(&url);
+    }
+
+    let paths = first.into_iter().chain(args).map(PathBuf::from).collect();
+    play_files(paths)
+}
+
+fn play_files(paths: Vec<PathBuf>) -> Result<()> {
+    if paths.is_empty() {
+        bail!("Track list is empty!")
+    }
+
     let (tx, rx) = mpsc::channel();
 
     thread::spawn(move || {
@@ -64,17 +103,7 @@ fn main() -> Result<()> {
         }
     });
 
-    let mut path_vec: Vec<PathBuf> = vec![];
-
-    for arg in std::env::args().skip(1) {
-        path_vec.push(PathBuf::from(arg));
-    }
-
-    if path_vec.is_empty() {
-        bail!("Track list is empty!")
-    }
-
-    let mut queue = Queue::new(path_vec);
+    let mut queue = Queue::new(paths);
 
     println!("Pause: P");
     println!("Volume up: W");
