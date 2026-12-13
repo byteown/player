@@ -1,13 +1,13 @@
 # Audio player
 
-Implemented in rust
+Rust audio player. The desktop CLI plays local files and opens Spotify, Yandex Music and YouTube links through the system URL handler. It can also list videos from public YouTube playlists.
 
-To build:
-```bash
-cargo build
+```sh
+cargo build --locked
+cargo run -p player-bin -- "audio.mp3" "next.flac"
+cargo run -p player-bin -- --open "https://music.yandex.ru/"
 ```
 
-To run:
-```bash
-./player-bin.exe "audio.mp3"
-```
+- [Setup, commands and checks](docs/development.md)
+- [Platform and service roadmap](docs/roadmap.md)
+- [Development history](docs/history.md)
