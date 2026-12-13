@@ -8,6 +8,70 @@ use tower::ServiceExt;
 use super::*;
 
 #[tokio::test]
+async fn registers_one_account_and_issues_its_first_session() {
+    let database = TestDatabase(env::temp_dir().join(format!(
+        "player-registration-{}.sqlite3",
+        auth::new_token().unwrap()
+    )));
+    let app = database.router();
+    let password = "the first registration password";
+    let other_password = "a different registration password";
+
+    for (login, password) in [("bad login", password), ("listener", "short")] {
+        let response = register_account(&app, login, password).await;
+        assert_eq!(response.0, StatusCode::BAD_REQUEST);
+        assert!(response.1.get("token").is_none());
+    }
+
+    let (first, second) = tokio::join!(
+        register_account(&app, "Listener", password),
+        register_account(&app, "listener", other_password),
+    );
+    let (created, duplicate, accepted_password, rejected_password) =
+        if first.0 == StatusCode::CREATED {
+            (first, second, password, other_password)
+        } else {
+            (second, first, other_password, password)
+        };
+    assert_eq!(created.0, StatusCode::CREATED);
+    assert!(created.1["expires_at"].is_i64());
+    assert_eq!(duplicate.0, StatusCode::CONFLICT);
+    assert!(duplicate.1.get("token").is_none());
+    let first_session = created.1["token"].as_str().unwrap();
+    assert_eq!(
+        library(&app, first_session).await,
+        json!({ "revision": 0, "tracks": [] })
+    );
+
+    let other_device = sign_in(&app, "LISTENER", accepted_password).await;
+    assert_ne!(other_device, first_session);
+    assert_eq!(
+        library(&app, &other_device).await,
+        library(&app, first_session).await
+    );
+    let response = request(
+        &app,
+        Method::POST,
+        "/v1/session",
+        None,
+        Some(json!({ "login": "listener", "password": rejected_password })),
+    )
+    .await;
+    assert_eq!(response.0, StatusCode::UNAUTHORIZED);
+}
+
+async fn register_account(app: &Router, login: &str, password: &str) -> (StatusCode, Value) {
+    request(
+        app,
+        Method::POST,
+        "/v1/accounts",
+        None,
+        Some(json!({ "login": login, "password": password })),
+    )
+    .await
+}
+
+#[tokio::test]
 async fn synchronizes_two_devices_and_isolates_accounts() {
     let path = env::temp_dir().join(format!(
         "player-test-{}.sqlite3",
@@ -193,7 +257,7 @@ impl TestDatabase {
     fn router(&self) -> Router {
         routes(Arc::new(App {
             store: Mutex::new(Store::open(&self.0).unwrap()),
-            login_slots: Arc::new(Semaphore::new(4)),
+            password_slots: Arc::new(Semaphore::new(4)),
             dummy_hash: auth::hash_password("test-only unused dummy password").unwrap(),
         }))
     }

@@ -22,7 +22,10 @@ use axum::{
     routing::{get, post},
 };
 use serde::{Deserialize, Serialize};
-use tokio::{net::TcpListener, sync::Semaphore};
+use tokio::{
+    net::TcpListener,
+    sync::{OwnedSemaphorePermit, Semaphore},
+};
 
 use crate::{
     library::{Snapshot, Update},
@@ -31,7 +34,7 @@ use crate::{
 
 struct App {
     store: Mutex<Store>,
-    login_slots: Arc<Semaphore>,
+    password_slots: Arc<Semaphore>,
     dummy_hash: String,
 }
 
@@ -91,7 +94,7 @@ async fn main() -> Result<()> {
             let listener = TcpListener::bind(address).await?;
             let app = Arc::new(App {
                 store: Mutex::new(Store::open(&path)?),
-                login_slots: Arc::new(Semaphore::new(4)),
+                password_slots: Arc::new(Semaphore::new(4)),
                 dummy_hash: auth::hash_password(&auth::new_token()?)?,
             });
 
@@ -111,6 +114,10 @@ async fn main() -> Result<()> {
 fn routes(app: Arc<App>) -> Router {
     Router::new()
         .route("/health", get(|| async { StatusCode::NO_CONTENT }))
+        .route(
+            "/v1/accounts",
+            post(register).layer(DefaultBodyLimit::max(4 * 1024)),
+        )
         .route(
             "/v1/session",
             post(login)
@@ -134,6 +141,32 @@ fn routes(app: Arc<App>) -> Router {
         .with_state(app)
 }
 
+async fn register(
+    State(app): State<Arc<App>>,
+    Json(input): Json<Login>,
+) -> Result<(StatusCode, Json<Session>), ApiError> {
+    let login = auth::normalize_login(&input.login)
+        .ok_or((StatusCode::BAD_REQUEST, "Invalid login format"))?;
+    auth::validate_new_password(&input.password)
+        .map_err(|_| (StatusCode::BAD_REQUEST, "Invalid password length"))?;
+    let permit = app.password_slot()?;
+    let hash = tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        auth::hash_password(&input.password)
+    })
+    .await
+    .map_err(internal_error)?
+    .map_err(internal_error)?;
+    let token = auth::new_token().map_err(internal_error)?;
+    let digest = auth::token_digest(&token).expect("generated session token has a valid format");
+    let expires_at = app
+        .database(move |store| store.register(&login, &hash, &digest))
+        .await?
+        .ok_or((StatusCode::CONFLICT, "Could not register this login"))?;
+
+    Ok((StatusCode::CREATED, Json(Session { token, expires_at })))
+}
+
 async fn login(
     State(app): State<Arc<App>>,
     Json(input): Json<Login>,
@@ -142,11 +175,7 @@ async fn login(
     if !(1..=256).contains(&input.password.chars().count()) {
         return Err(UNAUTHORIZED);
     }
-    let permit = app
-        .login_slots
-        .clone()
-        .try_acquire_owned()
-        .map_err(|_| (StatusCode::TOO_MANY_REQUESTS, "Too many concurrent logins"))?;
+    let permit = app.password_slot()?;
     let credentials = app.database(move |store| store.credentials(&login)).await?;
     let account_id = credentials.as_ref().map(|(id, _)| *id);
     let hash = credentials.map_or_else(|| app.dummy_hash.clone(), |(_, hash)| hash);
@@ -224,6 +253,18 @@ fn bearer(headers: &HeaderMap) -> Result<[u8; 32], ApiError> {
 }
 
 impl App {
+    fn password_slot(&self) -> Result<OwnedSemaphorePermit, ApiError> {
+        self.password_slots
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| {
+                (
+                    StatusCode::TOO_MANY_REQUESTS,
+                    "Too many concurrent authentication requests",
+                )
+            })
+    }
+
     async fn database<T: Send + 'static>(
         self: &Arc<Self>,
         operation: impl FnOnce(&mut Store) -> Result<T> + Send + 'static,

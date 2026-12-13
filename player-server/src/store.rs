@@ -49,13 +49,22 @@ impl Store {
     }
 
     pub fn create_account(&self, login: &str, password_hash: &str) -> Result<bool> {
-        let changed = self.0.execute(
-            "INSERT INTO accounts (login, password_hash) VALUES (?1, ?2)
-             ON CONFLICT(login) DO NOTHING",
-            params![login, password_hash],
-        )?;
+        Ok(insert_account(&self.0, login, password_hash)?.is_some())
+    }
 
-        Ok(changed != 0)
+    pub fn register(
+        &mut self,
+        login: &str,
+        password_hash: &str,
+        digest: &[u8],
+    ) -> Result<Option<i64>> {
+        let transaction = self.0.transaction()?;
+        let Some(account_id) = insert_account(&transaction, login, password_hash)? else {
+            return Ok(None);
+        };
+        let expires_at = insert_session(&transaction, account_id, digest)?;
+        transaction.commit()?;
+        Ok(Some(expires_at))
     }
 
     pub fn credentials(&self, login: &str) -> Result<Option<(i64, String)>> {
@@ -71,13 +80,7 @@ impl Store {
 
     pub fn create_session(&mut self, account_id: i64, digest: &[u8]) -> Result<i64> {
         let transaction = self.0.transaction()?;
-        transaction.execute("DELETE FROM sessions WHERE expires_at <= unixepoch()", [])?;
-        let expires_at = transaction.query_row(
-            "INSERT INTO sessions (digest, account_id, expires_at)
-             VALUES (?1, ?2, unixepoch() + ?3) RETURNING expires_at",
-            params![digest, account_id, SESSION_LIFETIME_SECONDS],
-            |row| row.get(0),
-        )?;
+        let expires_at = insert_session(&transaction, account_id, digest)?;
         transaction.commit()?;
 
         Ok(expires_at)
@@ -160,6 +163,31 @@ impl Store {
         transaction.commit()?;
         Ok(Updated::Applied(applied_revision))
     }
+}
+
+fn insert_account(
+    connection: &Connection,
+    login: &str,
+    password_hash: &str,
+) -> Result<Option<i64>> {
+    Ok(connection
+        .query_row(
+            "INSERT INTO accounts (login, password_hash) VALUES (?1, ?2)
+             ON CONFLICT(login) DO NOTHING RETURNING id",
+            params![login, password_hash],
+            |row| row.get(0),
+        )
+        .optional()?)
+}
+
+fn insert_session(connection: &Connection, account_id: i64, digest: &[u8]) -> Result<i64> {
+    connection.execute("DELETE FROM sessions WHERE expires_at <= unixepoch()", [])?;
+    Ok(connection.query_row(
+        "INSERT INTO sessions (digest, account_id, expires_at)
+         VALUES (?1, ?2, unixepoch() + ?3) RETURNING expires_at",
+        params![digest, account_id, SESSION_LIFETIME_SECONDS],
+        |row| row.get(0),
+    )?)
 }
 
 fn session_account(connection: &Connection, digest: &[u8]) -> Result<Option<(i64, i64)>> {

@@ -60,6 +60,8 @@ pub struct Changed {
 #[serde(rename_all = "snake_case")]
 pub enum ClientError {
     InvalidCredentials,
+    InvalidRegistration,
+    LoginUnavailable,
     SignedOut,
     InvalidTrack,
     Unavailable,
@@ -107,17 +109,28 @@ impl Client {
     }
 
     pub fn sign_in(&self, login: String, password: String) -> Result<Library, ClientError> {
+        self.authenticate("v1/session", Credentials { login, password })
+    }
+
+    pub fn register(&self, login: String, password: String) -> Result<Library, ClientError> {
+        self.authenticate("v1/accounts", Credentials { login, password })
+    }
+
+    fn authenticate(&self, path: &str, credentials: Credentials) -> Result<Library, ClientError> {
         let mut current = self.session.lock().map_err(|_| ClientError::Unexpected)?;
         let mut response = self
             .agent
-            .post(self.endpoint("v1/session"))
-            .send_json(&Credentials { login, password })
+            .post(self.endpoint(path))
+            .send_json(&credentials)
             .map_err(|_| ClientError::Unavailable)?;
 
-        if response.status().as_u16() == 401 {
-            return Err(ClientError::InvalidCredentials);
+        let status = response.status().as_u16();
+        match (path, status) {
+            ("v1/session", 401) => return Err(ClientError::InvalidCredentials),
+            ("v1/accounts", 400 | 422) => return Err(ClientError::InvalidRegistration),
+            ("v1/accounts", 409) => return Err(ClientError::LoginUnavailable),
+            _ => validate_status(status)?,
         }
-        validate_status(response.status().as_u16())?;
         let session: Session = response
             .body_mut()
             .read_json()

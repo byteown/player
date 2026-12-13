@@ -57,6 +57,15 @@ async fn sign_in(
 }
 
 #[tauri::command]
+async fn register_account(
+    client: State<'_, Arc<Client>>,
+    login: String,
+    password: String,
+) -> Result<Library, ClientError> {
+    request(client, move |client| client.register(login, password)).await
+}
+
+#[tauri::command]
 async fn sign_out(client: State<'_, Arc<Client>>) -> Result<(), ClientError> {
     request(client, Client::sign_out).await
 }
@@ -126,6 +135,7 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .invoke_handler(tauri::generate_handler![
             sign_in,
+            register_account,
             sign_out,
             library,
             add_track,

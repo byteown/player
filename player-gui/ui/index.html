@@ -13,15 +13,27 @@
   <section id="signin" class="signin">
     <div class="signin-card">
       <div class="brand"><span class="brand-mark" aria-hidden="true"></span>Player</div>
-      <h1>Вход в Player</h1>
-      <p class="muted">Войди, чтобы открыть свой плейлист «Лайкнутые».</p>
+      <h1 id="auth-title">Вход в Player</h1>
+      <p id="auth-description" class="muted">Войди, чтобы открыть свой плейлист «Лайкнутые».</p>
       <form id="signin-form">
-        <label>Логин<input name="login" autocomplete="username" required maxlength="64"></label>
-        <label>Пароль<input name="password" type="password" autocomplete="current-password" required maxlength="512"></label>
-        <button class="primary" type="submit">Войти</button>
+        <label>Логин
+          <input name="login" autocomplete="username" autocapitalize="none" spellcheck="false" required maxlength="64">
+          <span id="login-hint" class="field-hint" hidden>От 3 до 64 латинских букв, цифр, точек, дефисов или подчёркиваний.</span>
+        </label>
+        <label>Пароль
+          <input name="password" type="password" autocomplete="current-password" required maxlength="512">
+          <span id="password-hint" class="field-hint" hidden>От 15 до 256 символов.</span>
+        </label>
+        <label id="confirm-password" hidden>Повтори пароль
+          <input name="confirmation" type="password" autocomplete="new-password" maxlength="512" disabled>
+        </label>
+        <button id="submit-auth" class="primary" type="submit">Войти</button>
         <p id="signin-error" class="form-message" role="alert" hidden></p>
       </form>
-      <button class="secondary open-audio" type="button">Открыть аудиофайлы</button>
+      <div class="auth-actions">
+        <button id="toggle-auth" class="plain auth-toggle" type="button">Создать аккаунт</button>
+        <button class="secondary open-audio" type="button">Открыть аудиофайлы</button>
+      </div>
     </div>
   </section>
 

@@ -12,6 +12,8 @@ const providers = {
 };
 const errors = {
   invalid_credentials: "Проверь логин и пароль.",
+  invalid_registration: "Проверь требования к логину и паролю.",
+  login_unavailable: "Не удалось создать аккаунт с таким логином. Выбери другой или войди.",
   signed_out: "Сессия истекла. Войди снова.",
   invalid_track: "Проверь название и ссылку на трек Spotify, Яндекс Музыки или YouTube.",
   unavailable: "Сервер недоступен. Проверь подключение и повтори.",
@@ -27,6 +29,7 @@ let library = null;
 let service = "all";
 let visibleLimit = pageSize;
 let busy = false;
+let registering = false;
 
 function message(id, text = "") {
   const element = $(id);
@@ -47,8 +50,36 @@ function showSignin(text = "") {
   if (addDialog.open) addDialog.close();
   $("workspace").hidden = true;
   $("signin").hidden = false;
+  setRegistration(false);
   message("signin-error", text);
   signinForm.elements.login.focus();
+}
+
+function setRegistration(enabled) {
+  registering = enabled;
+  const { login, password, confirmation } = signinForm.elements;
+  $("signin").toggleAttribute("data-registration", enabled);
+  $("auth-title").textContent = enabled ? "Создание аккаунта" : "Вход в Player";
+  $("auth-description").textContent = enabled
+    ? "Создай аккаунт, чтобы сохранять и синхронизировать «Лайкнутые»."
+    : "Войди, чтобы открыть свой плейлист «Лайкнутые».";
+  $("submit-auth").textContent = enabled ? "Зарегистрироваться" : "Войти";
+  $("toggle-auth").textContent = enabled ? "Уже есть аккаунт? Войти" : "Создать аккаунт";
+  $("login-hint").hidden = !enabled;
+  $("password-hint").hidden = !enabled;
+  $("confirm-password").hidden = !enabled;
+  password.autocomplete = enabled ? "new-password" : "current-password";
+  password.value = "";
+  confirmation.value = "";
+  confirmation.required = enabled;
+  confirmation.disabled = !enabled;
+  if (enabled) {
+    login.setAttribute("aria-describedby", "login-hint");
+    password.setAttribute("aria-describedby", "password-hint");
+  } else {
+    login.removeAttribute("aria-describedby");
+    password.removeAttribute("aria-describedby");
+  }
 }
 
 function showLibrary(login, newLibrary) {
@@ -191,23 +222,52 @@ async function refresh(announce = false) {
   }
 }
 
+$("toggle-auth").addEventListener("click", () => {
+  if (busy) return;
+  setRegistration(!registering);
+  message("signin-error");
+  signinForm.elements.login.focus();
+});
+
 signinForm.addEventListener("submit", async (event) => {
   event.preventDefault();
   if (busy) return;
-  busy = true;
-  const button = signinForm.querySelector("button");
-  button.disabled = true;
   message("signin-error");
-  const login = signinForm.elements.login.value.trim();
-  const password = signinForm.elements.password.value;
-  signinForm.elements.password.value = "";
+  const fields = signinForm.elements;
+  const login = fields.login.value.trim();
+  const password = fields.password.value;
+  if (registering) {
+    if (!/^[a-zA-Z0-9._-]{3,64}$/.test(login)) {
+      message("signin-error", "Проверь формат логина.");
+      fields.login.focus();
+      return;
+    }
+    const length = Array.from(password).length;
+    if (length < 15 || length > 256) {
+      message("signin-error", "Пароль должен содержать от 15 до 256 символов.");
+      fields.password.focus();
+      return;
+    }
+    if (password !== fields.confirmation.value) {
+      message("signin-error", "Пароли не совпадают.");
+      fields.confirmation.focus();
+      return;
+    }
+  }
+  busy = true;
+  $("submit-auth").disabled = true;
+  $("toggle-auth").disabled = true;
+  fields.password.value = "";
+  fields.confirmation.value = "";
   try {
-    showLibrary(login, await invoke("sign_in", { login, password }));
+    const command = registering ? "register_account" : "sign_in";
+    showLibrary(login, await invoke(command, { login, password }));
   } catch (error) {
     message("signin-error", errors[error] ?? errors.unexpected);
-    signinForm.elements.password.focus();
+    (error === "login_unavailable" ? fields.login : fields.password).focus();
   } finally {
-    button.disabled = false;
+    $("submit-auth").disabled = false;
+    $("toggle-auth").disabled = false;
     busy = false;
   }
 });
