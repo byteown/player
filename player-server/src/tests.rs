@@ -1,0 +1,206 @@
+use axum::{
+    body::{Body, to_bytes},
+    http::{Method, Request},
+};
+use serde_json::{Value, json};
+use tower::ServiceExt;
+
+use super::*;
+
+#[tokio::test]
+async fn synchronizes_two_devices_and_isolates_accounts() {
+    let path = env::temp_dir().join(format!(
+        "player-test-{}.sqlite3",
+        auth::new_token().unwrap()
+    ));
+    let database = TestDatabase(path);
+    let store = Store::open(&database.0).unwrap();
+    let password = "the first test password";
+    let other_password = "a different test password";
+    assert!(
+        store
+            .create_account("listener", &auth::hash_password(password).unwrap())
+            .unwrap()
+    );
+    assert!(
+        store
+            .create_account("another", &auth::hash_password(other_password).unwrap())
+            .unwrap()
+    );
+    drop(store);
+
+    let app = database.router();
+    let (status, _) = request(
+        &app,
+        Method::POST,
+        "/v1/session",
+        None,
+        Some(json!({ "login": "listener", "password": "incorrect" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+    let desktop = sign_in(&app, "Listener", password).await;
+    let phone = sign_in(&app, "listener", password).await;
+    let other = sign_in(&app, "another", other_password).await;
+    assert_ne!(desktop, phone);
+    assert_eq!(
+        library(&app, &phone).await,
+        json!({ "revision": 0, "tracks": [] })
+    );
+
+    let first = liked("spotify", "track1");
+    let second = liked("youtube", "track2");
+    let (desktop_update, phone_update) = tokio::join!(
+        changes(&app, &desktop, 0, json!([first.clone()])),
+        changes(&app, &phone, 0, json!([second.clone()])),
+    );
+    let (winning, stale, pending) = if desktop_update.0 == StatusCode::OK {
+        (desktop_update, phone_update, second)
+    } else {
+        (phone_update, desktop_update, first)
+    };
+    assert_eq!(winning, (StatusCode::OK, json!({ "revision": 1 })));
+    assert_eq!(stale, (StatusCode::CONFLICT, json!({ "revision": 1 })));
+    let current = library(&app, &phone).await;
+    assert_eq!(current["tracks"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        changes(&app, &phone, 1, json!([pending.clone()])).await,
+        (StatusCode::OK, json!({ "revision": 2 }))
+    );
+    assert_eq!(
+        changes(&app, &phone, 2, json!([pending])).await,
+        (StatusCode::OK, json!({ "revision": 2 }))
+    );
+    let before_restart = library(&app, &desktop).await;
+    assert_eq!(before_restart["tracks"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        library(&app, &other).await,
+        json!({ "revision": 0, "tracks": [] })
+    );
+
+    drop(app);
+    let app = database.router();
+    assert_eq!(library(&app, &phone).await, before_restart);
+    assert_eq!(
+        changes(
+            &app,
+            &desktop,
+            2,
+            json!([{ "op": "unlike", "service": "spotify", "track_id": "track1" }])
+        )
+        .await,
+        (StatusCode::OK, json!({ "revision": 3 }))
+    );
+    assert_eq!(
+        library(&app, &phone).await["tracks"][0]["track_id"],
+        "track2"
+    );
+    assert_eq!(
+        request(&app, Method::DELETE, "/v1/session", Some(&desktop), None)
+            .await
+            .0,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        request(&app, Method::GET, "/v1/likes", Some(&desktop), None)
+            .await
+            .0,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(library(&app, &phone).await["revision"], 3);
+}
+
+fn liked(service: &str, track_id: &str) -> Value {
+    json!({
+        "op": "like",
+        "track": {"service": service, "track_id": track_id, "title": "Song", "artist": "Artist"}
+    })
+}
+
+async fn sign_in(app: &Router, login: &str, password: &str) -> String {
+    let (status, response) = request(
+        app,
+        Method::POST,
+        "/v1/session",
+        None,
+        Some(json!({ "login": login, "password": password })),
+    )
+    .await;
+
+    assert_eq!(status, StatusCode::OK);
+    assert!(response["expires_at"].is_i64());
+    response["token"].as_str().unwrap().to_owned()
+}
+
+async fn library(app: &Router, token: &str) -> Value {
+    let (status, response) = request(app, Method::GET, "/v1/likes", Some(token), None).await;
+
+    assert_eq!(status, StatusCode::OK);
+    response
+}
+
+async fn changes(
+    app: &Router,
+    token: &str,
+    base_revision: i64,
+    changes: Value,
+) -> (StatusCode, Value) {
+    request(
+        app,
+        Method::POST,
+        "/v1/likes/changes",
+        Some(token),
+        Some(json!({
+            "base_revision": base_revision,
+            "changes": changes,
+        })),
+    )
+    .await
+}
+
+async fn request(
+    app: &Router,
+    method: Method,
+    path: &str,
+    token: Option<&str>,
+    body: Option<Value>,
+) -> (StatusCode, Value) {
+    let mut request = Request::builder().method(method).uri(path);
+    if let Some(token) = token {
+        request = request.header(header::AUTHORIZATION, format!("Bearer {token}"));
+    }
+    let body = if let Some(body) = body {
+        request = request.header(header::CONTENT_TYPE, "application/json");
+        Body::from(body.to_string())
+    } else {
+        Body::empty()
+    };
+    let response = app
+        .clone()
+        .oneshot(request.body(body).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+    let status = response.status();
+    let body = to_bytes(response.into_body(), 64 * 1024).await.unwrap();
+    (status, serde_json::from_slice(&body).unwrap_or(Value::Null))
+}
+
+struct TestDatabase(PathBuf);
+
+impl TestDatabase {
+    fn router(&self) -> Router {
+        routes(Arc::new(App {
+            store: Mutex::new(Store::open(&self.0).unwrap()),
+            login_slots: Arc::new(Semaphore::new(4)),
+            dummy_hash: auth::hash_password("test-only unused dummy password").unwrap(),
+        }))
+    }
+}
+
+impl Drop for TestDatabase {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}

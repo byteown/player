@@ -1,0 +1,175 @@
+use std::{path::Path, time::Duration};
+
+use anyhow::{Context, Result};
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+
+use crate::library::{Change, Service, Snapshot, Track, Update};
+
+const SESSION_LIFETIME_SECONDS: i64 = 30 * 24 * 60 * 60;
+
+pub struct Store(Connection);
+
+pub enum Updated {
+    Applied(i64),
+    Conflict(i64),
+    Unauthorized,
+}
+
+impl Store {
+    pub fn open(path: &Path) -> Result<Self> {
+        let connection = Connection::open(path)
+            .with_context(|| format!("Could not open database at {}", path.display()))?;
+        connection.busy_timeout(Duration::from_secs(5))?;
+        connection.execute_batch(
+            "PRAGMA foreign_keys = ON;
+             PRAGMA journal_mode = WAL;
+             CREATE TABLE IF NOT EXISTS accounts (
+                 id INTEGER PRIMARY KEY,
+                 login TEXT NOT NULL UNIQUE,
+                 password_hash TEXT NOT NULL,
+                 revision INTEGER NOT NULL DEFAULT 0
+             );
+             CREATE TABLE IF NOT EXISTS sessions (
+                 digest BLOB PRIMARY KEY,
+                 account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+                 expires_at INTEGER NOT NULL
+             );
+             CREATE INDEX IF NOT EXISTS sessions_expiration ON sessions(expires_at);
+             CREATE TABLE IF NOT EXISTS likes (
+                 account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+                 service TEXT NOT NULL,
+                 track_id TEXT NOT NULL,
+                 title TEXT NOT NULL,
+                 artist TEXT NOT NULL,
+                 PRIMARY KEY (account_id, service, track_id)
+             );",
+        )?;
+
+        Ok(Self(connection))
+    }
+
+    pub fn create_account(&self, login: &str, password_hash: &str) -> Result<bool> {
+        let changed = self.0.execute(
+            "INSERT INTO accounts (login, password_hash) VALUES (?1, ?2)
+             ON CONFLICT(login) DO NOTHING",
+            params![login, password_hash],
+        )?;
+
+        Ok(changed != 0)
+    }
+
+    pub fn credentials(&self, login: &str) -> Result<Option<(i64, String)>> {
+        Ok(self
+            .0
+            .query_row(
+                "SELECT id, password_hash FROM accounts WHERE login = ?1",
+                [login],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?)
+    }
+
+    pub fn create_session(&mut self, account_id: i64, digest: &[u8]) -> Result<i64> {
+        let transaction = self.0.transaction()?;
+        transaction.execute("DELETE FROM sessions WHERE expires_at <= unixepoch()", [])?;
+        let expires_at = transaction.query_row(
+            "INSERT INTO sessions (digest, account_id, expires_at)
+             VALUES (?1, ?2, unixepoch() + ?3) RETURNING expires_at",
+            params![digest, account_id, SESSION_LIFETIME_SECONDS],
+            |row| row.get(0),
+        )?;
+        transaction.commit()?;
+
+        Ok(expires_at)
+    }
+
+    pub fn delete_session(&self, digest: &[u8]) -> Result<()> {
+        self.0
+            .execute("DELETE FROM sessions WHERE digest = ?1", [digest])?;
+        Ok(())
+    }
+
+    pub fn snapshot(&mut self, digest: &[u8]) -> Result<Option<Snapshot>> {
+        let transaction = self.0.transaction()?;
+        let Some((account_id, revision)) = session_account(&transaction, digest)? else {
+            return Ok(None);
+        };
+        let mut statement = transaction.prepare(
+            "SELECT service, track_id, title, artist FROM likes
+             WHERE account_id = ?1 ORDER BY rowid",
+        )?;
+        let mut rows = statement.query([account_id])?;
+        let mut tracks = Vec::new();
+
+        while let Some(row) = rows.next()? {
+            let service: String = row.get(0)?;
+            tracks.push(Track {
+                service: Service::from_str(&service).context("Invalid stored music service")?,
+                track_id: row.get(1)?,
+                title: row.get(2)?,
+                artist: row.get(3)?,
+            });
+        }
+
+        Ok(Some(Snapshot { revision, tracks }))
+    }
+
+    pub fn update(&mut self, digest: &[u8], update: Update) -> Result<Updated> {
+        let transaction = self
+            .0
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let Some((account_id, revision)) = session_account(&transaction, digest)? else {
+            return Ok(Updated::Unauthorized);
+        };
+        if revision != update.base_revision {
+            return Ok(Updated::Conflict(revision));
+        }
+
+        let mut changed = 0;
+        for change in update.changes {
+            changed += match change {
+                Change::Like { track } => transaction.execute(
+                    "INSERT INTO likes (account_id, service, track_id, title, artist)
+                     VALUES (?1, ?2, ?3, ?4, ?5)
+                     ON CONFLICT(account_id, service, track_id)
+                     DO UPDATE SET title = excluded.title, artist = excluded.artist
+                     WHERE likes.title != excluded.title OR likes.artist != excluded.artist",
+                    params![
+                        account_id,
+                        track.service.as_str(),
+                        track.track_id,
+                        track.title,
+                        track.artist
+                    ],
+                )?,
+                Change::Unlike { service, track_id } => transaction.execute(
+                    "DELETE FROM likes WHERE account_id = ?1 AND service = ?2 AND track_id = ?3",
+                    params![account_id, service.as_str(), track_id],
+                )?,
+            };
+        }
+
+        let mut applied_revision = revision;
+        if changed != 0 {
+            applied_revision = transaction.query_row(
+                "UPDATE accounts SET revision = revision + 1 WHERE id = ?1 RETURNING revision",
+                [account_id],
+                |row| row.get(0),
+            )?;
+        }
+        transaction.commit()?;
+        Ok(Updated::Applied(applied_revision))
+    }
+}
+
+fn session_account(connection: &Connection, digest: &[u8]) -> Result<Option<(i64, i64)>> {
+    Ok(connection
+        .query_row(
+            "SELECT accounts.id, accounts.revision
+             FROM sessions JOIN accounts ON accounts.id = sessions.account_id
+             WHERE sessions.digest = ?1 AND sessions.expires_at > unixepoch()",
+            [digest],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?)
+}

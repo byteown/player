@@ -58,3 +58,5 @@ desktop.ini
 CLAUDE.md
 
 .vscode
+
+/player-server.sqlite3*

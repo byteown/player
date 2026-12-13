@@ -9,6 +9,7 @@ cargo run -p player-bin -- --open "https://music.yandex.ru/"
 ```
 
 - [Setup, commands and checks](docs/development.md)
+- [Account sync server and deployment](docs/server.md)
 - [Platform and service roadmap](docs/roadmap.md)
 - [Recommendations design discussion](docs/recommendations.md)
 - [Development history](docs/history.md)
