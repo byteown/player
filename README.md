@@ -1,9 +1,10 @@
 # Audio player
 
-Rust audio player for personal use. The project is designed around a graphical app with a private account and a single Liked Songs playlist across music services. The current desktop CLI plays local files, opens service links and lists videos from public YouTube playlists.
+Rust audio player for personal use. The desktop app provides a private Liked Songs playlist backed by the local account server. The CLI plays local files, opens service links and lists videos from public YouTube playlists.
 
 ```sh
 cargo build --locked
+cargo run --locked -p player-gui
 cargo run -p player-bin -- "audio.mp3" "next.flac"
 cargo run -p player-bin -- --open "https://music.yandex.ru/"
 ```

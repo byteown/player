@@ -60,3 +60,4 @@ CLAUDE.md
 .vscode
 
 /player-server.sqlite3*
+/player-gui/gen/schemas/

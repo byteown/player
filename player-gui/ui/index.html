@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>Player</title>
+  <link rel="stylesheet" href="style.css">
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <section id="signin" class="signin">
+    <div class="signin-card">
+      <div class="brand"><span class="brand-mark" aria-hidden="true"></span>Player</div>
+      <h1>Вход в Player</h1>
+      <p class="muted">Войди, чтобы открыть свой плейлист «Лайкнутые».</p>
+      <form id="signin-form">
+        <label>Логин<input name="login" autocomplete="username" required maxlength="64"></label>
+        <label>Пароль<input name="password" type="password" autocomplete="current-password" required maxlength="512"></label>
+        <button class="primary" type="submit">Войти</button>
+        <p id="signin-error" class="form-message" role="alert" hidden></p>
+      </form>
+    </div>
+  </section>
+
+  <div id="workspace" class="workspace" hidden>
+    <aside class="sidebar">
+      <div class="brand"><span class="brand-mark" aria-hidden="true"></span>Player</div>
+      <nav aria-label="Библиотека">
+        <span class="nav-item" aria-current="page"><span aria-hidden="true">♥</span> Лайкнутые</span>
+      </nav>
+      <div class="account">
+        <span id="avatar" class="avatar" aria-hidden="true"></span>
+        <span id="account-name"></span>
+        <button id="signout" class="plain" aria-label="Выйти из аккаунта">Выйти</button>
+      </div>
+    </aside>
+
+    <main>
+      <header class="topbar">
+        <span>Библиотека</span>
+        <div class="sync">
+          <span id="sync-state" class="sync-state" role="status">Синхронизировано</span>
+          <button id="refresh" class="secondary compact" type="button">Обновить</button>
+        </div>
+      </header>
+
+      <section class="collection" aria-labelledby="playlist-title">
+        <div class="summary">
+          <div class="cover" aria-hidden="true"><span>♥</span></div>
+          <div>
+            <h1 id="playlist-title">Лайкнутые</h1>
+            <p id="track-count" class="muted"></p>
+          </div>
+          <button id="show-add" class="primary" type="button"><span aria-hidden="true">+</span> Добавить трек</button>
+        </div>
+
+        <div class="filters">
+          <label class="search">
+            <span class="search-icon" aria-hidden="true"></span>
+            <input id="search" type="search" placeholder="Поиск по трекам" aria-label="Поиск по трекам">
+          </label>
+          <div id="providers" class="providers" aria-label="Фильтр по сервису">
+            <button type="button" class="filter" data-service="all" aria-pressed="true">Все</button>
+            <button type="button" class="filter" data-service="spotify" aria-pressed="false">Spotify</button>
+            <button type="button" class="filter" data-service="yandex_music" aria-pressed="false">Яндекс Музыка</button>
+            <button type="button" class="filter" data-service="youtube" aria-pressed="false">YouTube</button>
+          </div>
+        </div>
+        <p id="library-message" class="form-message" role="status" hidden></p>
+        <section id="empty" class="empty" aria-live="polite">
+          <div class="empty-mark" aria-hidden="true">♪</div>
+          <h2 id="empty-title"></h2>
+          <p id="empty-copy" class="muted"></p>
+        </section>
+        <div id="results" class="results" hidden>
+          <table>
+            <thead><tr><th scope="col">Трек</th><th scope="col">Источник</th><th scope="col"><span class="visually-hidden">Действия</span></th></tr></thead>
+            <tbody id="tracks"></tbody>
+          </table>
+        </div>
+        <button id="show-more" class="secondary compact more" type="button" hidden>Показать ещё</button>
+      </section>
+    </main>
+  </div>
+
+  <dialog id="add-dialog" aria-labelledby="add-title">
+    <form id="add-form">
+      <header class="dialog-header">
+        <h2 id="add-title">Добавить трек</h2>
+        <button id="close-add" class="plain" type="button" aria-label="Закрыть">×</button>
+      </header>
+      <label>Ссылка<input name="link" type="url" required placeholder="https://…" maxlength="2048"></label>
+      <label>Название<input name="title" required maxlength="250"></label>
+      <label>Исполнитель<input name="artist" maxlength="250"></label>
+      <p id="add-error" class="form-message" role="alert" hidden></p>
+      <button class="primary" type="submit">Добавить в «Лайкнутые»</button>
+    </form>
+  </dialog>
+</body>
+</html>
