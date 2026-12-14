@@ -2927,6 +2927,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "player-services"
+version = "0.1.0"
+dependencies = [
+ "player-library",
+ "thiserror 2.0.21",
+ "url",
+]
+
+[[package]]
 name = "plist"
 version = "1.10.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
