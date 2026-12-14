@@ -59,7 +59,7 @@ function updatePanel() {
   const track = playingTrack();
   const cover = $("playing-cover");
   const url = track?.cover || "artwork.svg";
-  if (cover.getAttribute("src") !== url) cover.src = url;
+  if (cover.dataset.cover !== url) cover.src = cover.dataset.cover = url;
   localText($("playing-artist"),track?.artist || "");
   const like = $("playing-like");
   like.hidden = !track || guestMode || track.service === "local" || Boolean(flow);

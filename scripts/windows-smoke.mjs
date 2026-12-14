@@ -135,6 +135,8 @@ try {
     for(const size of [100,1000,10000,50000]) {
       const result=await evaluate("("+measureLibrary.toString()+")("+size+")");
       assert.ok(result.visibleRows<=100);
+      assert.equal(result.queueRows,Math.min(size,100));
+      if(size>100) assert.equal(result.nextPage,"101–200 из "+size);
       console.log("Library metrics", JSON.stringify(result));
     }
   }

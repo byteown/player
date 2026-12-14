@@ -16,7 +16,8 @@ function currentRows(view) {
   return cachedRows;
 }
 function clearRows() {
-  cachedRows = cachedHidden = cachedView = null;
+  orderedView = cachedRows = cachedHidden = cachedView = null;
+  $("tracks").replaceChildren();
 }
 function searchable(sources, hidden) {
   const search = sources.flatMap(t => [t.title, t.artist, t.album, t.version]).join("\n").toLocaleLowerCase("ru");
@@ -45,13 +46,23 @@ function selectedSource(row, filter) {
     ?? row.sources[0];
 }
 
+// Keep the last sorted view only. Search never changes the ordering.
+let orderedView;
 function visibleRows(rows, filter, query, sort) {
+  const available = embeddedProviders.size;
+  if (orderedView?.rows !== rows || orderedView.filter !== filter ||
+      orderedView.sort !== sort || orderedView.available !== available) {
+    orderedView = {rows, filter, sort, available, result:orderRows(rows,filter,sort)};
+  }
+  return query ? orderedView.result.filter(row=>row.search.includes(query)) : orderedView.result;
+}
+
+function orderRows(rows, filter, sort) {
   const result = [];
   for (const row of rows) {
     if (row.hidden !== (filter === "hidden")) continue;
     if (filter === "own" && !row.sources.some(t => t.own)) continue;
     if (providers[filter] && !row.sources.some(t => t.service === filter)) continue;
-    if (query && !row.search.includes(query)) continue;
     result.push({...row, track:selectedSource(row, filter)});
   }
   if (sort === "newest") result.reverse();
@@ -84,99 +95,103 @@ async function toggleHidden(row) {
   }
 }
 
-function trackRow(row) {
+function trackRow() {
   const tr = document.createElement("tr");
   const details = tr.insertCell();
   const provider = tr.insertCell();
   const action = tr.insertCell();
   provider.className = "provider";
   action.className = "track-actions";
+  let row, track, embedded;
 
-  function button(label, text, style, onClick) {
+  function button(style, onClick, glyph) {
     const element = document.createElement("button");
     element.type = "button";
     element.className = style;
-    element.textContent = text;
-    element.title = label;
-    element.setAttribute("aria-label", label);
+    if (glyph) element.append(icon(glyph));
     element.addEventListener("click", onClick);
     return element;
   }
+  function label(element, value) {
+    element.title = value;
+    element.setAttribute("aria-label", value);
+  }
+  const title = button("song", async () => {
+    message("library-message");
+    try {
+      if (embedded) startEntry(queue.add(queueSources(row,track),true));
+      else await invoke("open_track", {service:track.service,trackId:track.track_id});
+    } catch (error) {
+      message("library-message", errors[error] ?? errors.unexpected);
+    }
+  });
+  const image = document.createElement("img");
+  image.alt = "";
+  image.referrerPolicy = "no-referrer";
+  image.loading = "lazy";
+  image.addEventListener("error", () => {
+    if (image.getAttribute("src") !== "artwork.svg") image.src = "artwork.svg";
+  });
+  const text = document.createElement("div");
+  text.className = "track-text";
+  const artist = document.createElement("span");
+  const album = document.createElement("span");
+  artist.className = album.className = "artist";
+  text.append(title,artist,album);
+  const info = document.createElement("div");
+  info.className = "track-details";
+  info.append(image,text);
+  details.append(info);
+  const note = document.createElement("span");
+  note.className = "like-origin";
+  const nameNode = document.createTextNode("");
+  provider.append(nameNode,note);
 
-  function show(track) {
+  const like = button("plain like", () => {
+    const {service,track_id,title,artist} = track;
+    if (track.own) change("remove_track",{service,trackId:track_id},"library-message");
+    else change("like_source",{track:{service,track_id,title,artist}},"library-message");
+  },"heart");
+  const enqueueButton = button("plain enqueue", () => enqueue(row,track,false),"queue");
+  const more = button("plain more-actions",()=>trackOptions(track,row),"menu");
+  action.append(like,enqueueButton,more);
+
+  function show(selected) {
+    track = selected;
     const name = providers[track.service];
-    const embedded = embeddedProviders.has(track.service) && (!guestMode || track.service === "youtube");
-    const label = embedded ? "Воспроизвести" : "Открыть в сервисе";
-    const title = button(label + " «" + track.title + "» · " + name, track.title, "song", async () => {
-      message("library-message");
-      try {
-        if (embedded) startEntry(queue.add(queueSources(row,track),true));
-        else await invoke("open_track", {service:track.service,trackId:track.track_id});
-      } catch (error) {
-        message("library-message", errors[error] ?? errors.unexpected);
-      }
-    });
-    const text = document.createElement("div");
-    text.className = "track-text";
-    text.append(title);
-    for (const value of [track.artist, [track.album,track.version,
-      track.duration ? localTime(track.duration/1000) : ""].filter(Boolean).join(" · ")]) {
-      if (!value) continue;
-      const line = document.createElement("span");
-      line.className = "artist";
-      line.textContent = value;
+    embedded = embeddedProviders.has(track.service) && (!guestMode || track.service === "youtube");
+    label(title,(embedded ? "Воспроизвести" : "Открыть в сервисе") + " «" + track.title + "» · " + name);
+    localText(title,track.title);
+    const description = [track.album,track.version,track.duration ? localTime(track.duration/1000) : ""].filter(Boolean).join(" · ");
+    for (const [line,value] of [[artist,track.artist || ""],[album,description]]) {
+      localText(line,value);
       line.title = value;
-      text.append(line);
+      line.hidden = !value;
     }
-    const info = document.createElement("div");
-    info.className = "track-details";
-    const cover = track.cover || row.sources.find(s => s.cover)?.cover;
-    {
-      const image = document.createElement("img");
-      image.alt = "";
-      image.referrerPolicy = "no-referrer";
-      image.loading = "lazy";
-      image.addEventListener("error", () => image.remove(), {once:true});
-      image.src = cover || "artwork.svg";
-      info.append(image);
-    }
-    info.append(text);
-    details.replaceChildren(info);
-
+    const cover = track.cover || row.sources.find(s => s.cover)?.cover || "artwork.svg";
+    if (image.dataset.cover !== cover) image.src = image.dataset.cover = cover;
     const origin = [track.own && "Player", track.imported && name].filter(Boolean).join(", ");
-    const note = document.createElement("span");
-    note.className = "like-origin";
-    note.textContent = "Лайк · " + origin;
-    if (row.sources.length === 1) provider.replaceChildren(name, note);
-    else {
+    localText(note,"Лайк · " + origin);
+    if (row.sources.length === 1) {
+      if (!nameNode.parentNode) provider.replaceChildren(nameNode,note);
+      nameNode.data = name;
+    }
+    label(like,(track.own ? "Снять лайк Player" : "Поставить лайк Player") + " · " + track.title);
+    like.setAttribute("aria-pressed",String(track.own));
+    label(enqueueButton,"В конец очереди · " + track.title);
+    label(more,"Действия · " + track.title);
+  }
+
+  tr.bindRecording = next => {
+    row = next;
+    if (row.sources.length > 1) {
       const select = document.createElement("select");
-      select.setAttribute("aria-label", "Источник для «" + track.title + "»");
-      row.sources.forEach((source, i) => {
-        const option = new Option(providers[source.service], String(i));
-        option.selected = source === track;
-        select.add(option);
-      });
-      select.addEventListener("change", () => {
-        show(row.sources[select.selectedIndex]);
-        provider.querySelector("select").focus();
-      });
+      select.setAttribute("aria-label", "Источник для «" + row.track.title + "»");
+      row.sources.forEach((source, i) => select.add(new Option(providers[source.service], String(i),false,source === row.track)));
+      select.addEventListener("change", () => show(row.sources[select.selectedIndex]));
       provider.replaceChildren(select,note);
     }
-
-    const like = button((track.own ? "Снять лайк Player" : "Поставить лайк Player") + " · " + track.title,
-      track.own ? "♥" : "♡","plain like", () => {
-        const {service,track_id,title,artist} = track;
-        if (track.own) change("remove_track",{service,trackId:track_id},"library-message");
-        else change("like_source",{track:{service,track_id,title,artist}},"library-message");
-      });
-    like.setAttribute("aria-pressed",String(track.own));
-    like.replaceChildren(icon("heart"));
-    const enqueueButton = button("В конец очереди · " + track.title, "", "plain enqueue", () => enqueue(row,track,false));
-    enqueueButton.append(icon("queue"));
-    const more = button("Действия · " + track.title,"","plain more-actions",()=>trackOptions(track,row));
-    more.append(icon("menu"));
-    action.replaceChildren(like,enqueueButton,more);
-  }
-  show(row.track);
+    show(row.track);
+  };
   return tr;
 }

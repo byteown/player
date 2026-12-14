@@ -201,11 +201,13 @@ function render() {
       ? "Добавь трек по ссылке, чтобы сохранить его здесь."
       : "Добавь трек по ссылке. Он появится на каждом устройстве с этим аккаунтом.";
   }
-  const rows = document.createDocumentFragment();
-  for (const track of filtered.slice(0, visibleLimit)) {
-    rows.append(trackRow(track));
+  const body = $("tracks");
+  const countShown = Math.min(visibleLimit,filtered.length);
+  while (body.childElementCount > countShown) body.lastElementChild.remove();
+  for (let i=0; i<countShown; i++) {
+    const row = body.children[i] ?? body.appendChild(trackRow());
+    row.bindRecording(filtered[i]);
   }
-  $("tracks").replaceChildren(rows);
   $("show-more").hidden = visibleLimit >= filtered.length;
 }
 

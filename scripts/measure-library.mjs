@@ -37,6 +37,20 @@ export async function measureLibrary(size) {
     search.value="";
     metrics.sortTitle=measure(()=>{library.settings.sort="title";render();});
     metrics.visibleRows=$("tracks").childElementCount;
+    if (queue.items.length) throw new Error("Queue fixture must be empty");
+    try {
+      for (const row of currentRows(library)) queue.add(row.sources);
+      metrics.queueOpen=measure(()=>$("open-queue").click());
+      metrics.queueRows=$("queue-list").childElementCount;
+      if (size>100) {
+        $("queue-forward").click();
+        metrics.nextPage=$("queue-range").textContent;
+      }
+    } finally {
+      queueDialog.close();
+      queue.clear();
+      drawQueue(false);
+    }
     const container=$("workspace");
     const times=[];
     let before=await frame();

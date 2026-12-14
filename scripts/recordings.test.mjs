@@ -47,3 +47,13 @@ test("projects, searches and sorts synthetic libraries",()=>{
    console.log(size,"map",Math.round(mapped-start),"ms; search + title",Math.round(searched-mapped),"ms; duration sort",Math.round(performance.now()-searched),"ms");
  }
 });
+
+test("search retains the sorted order and invalidates on filter and snapshot changes",()=>{
+ const rows=libraryRows({recordings:[3,1,2].map(n=>({sources:[entry("spotify",n,n===1)]})),hidden:[]});
+ const sorted=visibleRows(rows,"all","","title");
+ assert.equal(visibleRows(rows,"all","песня 2","title")[0],sorted[1]);
+ assert.equal(visibleRows(rows,"all","","title"),sorted);
+ assert.equal(visibleRows(rows,"own","","title").length,1);
+ assert.equal(visibleRows(rows,"all","","newest")[0].track.track_id,"2");
+ assert.equal(visibleRows(rows.slice(0,1),"all","","newest")[0].track.track_id,"3");
+});

@@ -3,12 +3,21 @@
 const queue = new PlaybackQueue();
 const queueDialog = $("queue-dialog");
 let queueRun = null;
+const queuePageSize = 100;
+let queuePage = 0;
+function showQueuePage(page) {
+  queuePage = page;
+  drawQueue(false);
+  queueDialog.scrollTop = 0;
+}
+$("queue-back").addEventListener("click",()=>showQueuePage(queuePage-1));
+$("queue-forward").addEventListener("click",()=>showQueuePage(queuePage+1));
 
-function drawQueue() {
+function drawQueue(save = true) {
   $("queue-resume").hidden = !queue.active || Boolean(queueRun);
   if (!$("queue-resume").hidden) $("queue-resume").textContent =
     "Продолжить" + (resumePosition ? " · " + localTime(resumePosition) : "");
-  scheduleQueueSave();
+  if (save) scheduleQueueSave();
   $("queue-size").textContent = String(queue.order.length);
   $("queue-shuffle").setAttribute("aria-pressed", String(queue.shuffle));
   $("queue-repeat").textContent = {off:"Без повтора", one:"Повтор трека", all:"Повтор очереди"}[queue.repeat];
@@ -21,7 +30,16 @@ function drawQueue() {
   }
   if (!queueDialog.open) return;
   const items = document.createDocumentFragment();
-  for (const [index,entry] of queue.order.entries()) {
+  const length = queue.order.length;
+  queuePage = Math.max(0, Math.min(queuePage,Math.ceil(length/queuePageSize)-1));
+  const start = queuePage*queuePageSize;
+  const end = Math.min(length,start+queuePageSize);
+  $("queue-pages").hidden = length <= queuePageSize;
+  $("queue-back").disabled = start === 0;
+  $("queue-forward").disabled = end === length;
+  $("queue-range").textContent = length ? (start+1)+"–"+end+" из "+length : "";
+  for (let index=start; index<end; index++) {
+    const entry = queue.order[index];
     const li = document.createElement("li");
     const first = entry.sources[0];
     const label = first.title + " · " + (providers[first.service] || "Файл");
@@ -132,7 +150,7 @@ function queueEvent(snapshot) {
 }
 
 $("queue-resume").addEventListener("click",()=>{queueDialog.close();startEntry(queue.current);});
-$("open-queue").addEventListener("click",()=>{queueDialog.showModal();drawQueue();});
+$("open-queue").addEventListener("click",()=>{queueDialog.showModal();showQueuePage(Math.floor(queue.index/queuePageSize));});
 $("queue-clear").addEventListener("click",clearQueue);
 $("queue-shuffle").addEventListener("click",()=>{queue.setShuffle(!queue.shuffle);drawQueue();});
 $("queue-repeat").addEventListener("click",()=>{queue.cycleRepeat();drawQueue();});
