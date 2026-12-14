@@ -1,0 +1,13 @@
+{
+  "bundle": {
+    "active": true,
+    "targets": ["msi"],
+    "publisher": "ByteOwn",
+    "shortDescription": "Персональный музыкальный клиент",
+    "icon": ["icons/icon.ico"],
+    "useLocalToolsDir": true,
+    "windows": {
+      "wix": { "language": "ru-RU" }
+    }
+  }
+}

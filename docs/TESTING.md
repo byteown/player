@@ -127,3 +127,43 @@ node scripts/windows-smoke.mjs --release --measure --offline --layout --flow
 ```
 
 [Результаты и ограничения](gui-performance.md). Установка Windows и авторизация в музыкальных сервисах в M11 не проверялись.
+
+## M12
+
+14 декабря 2026, Windows x64, Tauri CLI 2.13.1, WiX 3.14.1. Для сборки нужны Rust MSVC, Node.js 24 и CLI. В PowerShell из корня проекта с установленным @tauri-apps/cli указанной версии выполнить следующие команды.
+
+```powershell
+cargo build --release --locked -p player-server
+Push-Location player-gui
+npx --no-install tauri build --ci --bundles msi --features spotify-playback,yandex-playback -- --locked
+Pop-Location
+$msi = 'target/release/bundle/msi/Player_0.1.0_x64_ru-RU.msi'
+Get-FileHash $msi
+Get-AuthenticodeSignature $msi
+```
+
+В этом прогоне CLI запускался через node ../target/m12-cli/node_modules/@tauri-apps/cli/tauri.js из player-gui. После сборки EXE служба Windows Installer была недоступна для ICE в песочнице. С доступом к службе прошла команда `bundle --bundles msi --features spotify-playback,yandex-playback`. Повторная обработка EXE дала предупреждение о маркере __TAURI_BUNDLE_TYPE. Обновление не проверено. Пакет без подписи, 11 948 032 байта, SHA-256 `69F48B31A6336C9958EA7B7261A4C7FB930500AC603ED890D370B2DC9899E5F1` только для этого экземпляра.
+
+Для собственной локальной сборки извлечь файлы в новый каталог без запуска msiexec. Проверить имена, каталоги и SHA-256 перед запуском. WiX Dark предупредил о неполной декомпиляции событий диалогов (DARK1059). Мастер требует отдельной проверки.
+
+```powershell
+& target/.tauri/WixTools-3.14.1/dark.exe -nologo -x target/m12-inspect $msi -o target/m12-inspect.wxs
+if ($LASTEXITCODE) { throw 'WiX Dark' }
+[xml]$wix = Get-Content target/m12-inspect.wxs -Raw
+$root = New-Item -ItemType Directory target/m12-app
+New-Item -ItemType Directory "$root/youtube-frame"
+foreach ($file in $wix.GetElementsByTagName('File')) {
+    $relative = switch ($file.ParentNode.ParentNode.Name) {
+        'Player' { $file.Name }
+        'youtube-frame' { "youtube-frame/" + $file.Name }
+        default { throw 'Unexpected directory' }
+    }
+    if ((Get-FileHash $file.Source).Hash -ne (Get-FileHash "target/release/$relative").Hash) { throw $relative }
+    Copy-Item -LiteralPath $file.Source -Destination "$root/$relative"
+}
+node scripts/windows-smoke.mjs --release --gui=target/m12-app/player-gui.exe --offline --flow --wav --guest --restart
+```
+
+Совпали EXE, DLL, три ресурса youtube-frame и отдельно иконка. Автоматически в WebView2 прошли тестовый вход, группировка импортов, лайки и скрытие, сортировка, настройки подключений без OAuth, узкое окно, остановка и возврат тестового сервера, восстановление сессии и очереди после завершения процесса, пустая выдача потока, WAV до события finished, выход и пустая библиотека и очередь гостя. Путь WAV внесён в тестовую SQLite вместо системного диалога. Смешанная очередь и реальные подключения на этом MSI не проверены.
+
+Прошли fmt, check, строгий Clippy, сборка workspace, node --check для app.js, playback.js и windows-smoke.mjs. Тестам сессий требуется доступ к Credential Manager. После единичной ошибки Unavailable при выходе прошли все 54 теста workspace последовательно и повторно в обычном режиме.

@@ -7,6 +7,9 @@ import os from "node:os";
 import path from "node:path";
 if (process.platform !== "win32") throw new Error("Run this smoke test on Windows");
 const profile=process.argv.includes("--release")?"release":"debug";
+const guiPath=process.argv.find(arg=>arg.startsWith("--gui="))?.slice(6)
+  ?? "target/"+profile+"/player-gui.exe";
+await fs.access(guiPath);
 const verifyVideo = process.argv.includes("--youtube");
 const dir = await fs.mkdtemp(path.join(os.tmpdir(),"player-webview-smoke-"));
 const sleep = ms => new Promise(resolve => setTimeout(resolve,ms));
@@ -65,16 +68,19 @@ try {
   delete env.PLAYER_SPOTIFY_CLIENT_ID;
   delete env.PLAYER_YANDEX_CLIENT_ID;
   delete env.PLAYER_YANDEX_CLIENT_SECRET;
-  gui=spawn("target/"+profile+"/player-gui.exe",[],{env,stdio:"ignore"});
-  const tab=await waitFor(async () => (await (await fetch("http://127.0.0.1:"+inspect+"/json/list")).json()).find(x=>x.type==="page"&&x.webSocketDebuggerUrl));
-  ws=new WebSocket(tab.webSocketDebuggerUrl);
-  await once(ws,"open");
   let next=0;
   const responses=new Map();
-  ws.addEventListener("message",e=>{
-    const packet=JSON.parse(e.data); const handler=responses.get(packet.id);
-    if (handler) {responses.delete(packet.id); handler(packet);}
-  });
+  async function launch(){
+    gui=spawn(guiPath,[],{env,stdio:"ignore"});
+    const tab=await waitFor(async () => (await (await fetch("http://127.0.0.1:"+inspect+"/json/list")).json()).find(x=>x.type==="page"&&x.webSocketDebuggerUrl));
+    ws=new WebSocket(tab.webSocketDebuggerUrl);
+    await once(ws,"open");
+    ws.addEventListener("message",e=>{
+      const packet=JSON.parse(e.data); const handler=responses.get(packet.id);
+      if (handler) {responses.delete(packet.id); handler(packet);}
+    });
+  }
+  await launch();
   async function cdp(method,params={}) {
     const id=++next;
     const packet=await new Promise((resolve,reject)=>{
@@ -211,6 +217,17 @@ try {
   await waitFor(()=>evaluate("!busy && queueOwner?.ready && queue.order.length === 1"));
   assert.equal(await evaluate("queue.current"),null);
   assert.equal(await evaluate("queue.order[0].sources[0].title"),"Amber");
+  if (process.argv.includes("--restart")) {
+    ws.close();
+    const stopped=once(gui,"exit");
+    gui.kill();
+    await stopped;
+    await waitFor(async ()=>fetch("http://127.0.0.1:"+inspect+"/json/list").then(()=>false,()=>true));
+    await launch();
+    await waitFor(()=>evaluate("!busy && !guestMode && !document.querySelector('#workspace').hidden && queueOwner?.ready && queue.order.length===1"));
+    assert.equal(await evaluate("queue.order[0].sources[0].title"),"Amber");
+    console.log("Session and queue restored after process restart");
+  }
   if (process.argv.includes("--flow")) {
     await click("#start-flow");
     await waitFor(()=>evaluate("!flow && document.querySelector('#library-message').textContent.includes('Нет доступных рекомендаций')"));
@@ -222,7 +239,7 @@ try {
     assert.equal(await evaluate("flow"),null);
     console.log("Independent queue and empty flow verified");
   }
-  if (process.argv.includes("--mixed") || process.argv.includes("--soak")) {
+  if (process.argv.includes("--mixed") || process.argv.includes("--soak") || process.argv.includes("--wav")) {
     // Pretend the native file chooser registered a silent PCM fixture.
     // These paths only exist inside this run's isolated temporary directory.
     const {DatabaseSync} = await import("node:sqlite");
@@ -241,6 +258,12 @@ try {
       db.prepare("INSERT INTO queue_files(scope,id,path) VALUES(?,?,?)").run(origin+"/\n"+account.login,id,file);
     } finally { db.close(); }
     const audio = {service:"local",track_id:id,title:"silence.wav"};
+    if (process.argv.includes("--wav")) {
+      await evaluate("(()=>{queue.clear();queue.add(["+JSON.stringify(audio)+"]);startEntry(queue.order[0]);return true;})()");
+      await waitFor(()=>evaluate("localPlayback?.source==='local' && localPlayback.state==='playing' && localPlayback.position>0"));
+      await waitFor(()=>evaluate("localPlayback?.state==='finished'"));
+      console.log("Local WAV playback verified");
+    }
     if (process.argv.includes("--soak")) {
       const {measurePlayback}=await import("./measure-playback.mjs");
       await measurePlayback(gui.pid,evaluate,audio);
@@ -305,6 +328,15 @@ try {
   await waitFor(()=>evaluate("document.querySelector('#signin')?.hidden === false"));
   assert.equal(await evaluate("document.querySelector('#queue-size').textContent"),"0");
   console.log("OK WebView2: sign-in, grouped imports, source selection, likes, hiding, queue editing and restore, sorting, three provider settings, narrow viewport, sign-out");
+  if (process.argv.includes("--guest")) {
+    await click("#continue-guest");
+    await waitFor(()=>evaluate("document.querySelector('#guest-notice').open"));
+    await click("#accept-guest");
+    await waitFor(()=>evaluate("guestMode && !busy && !document.querySelector('#workspace').hidden && queueOwner?.ready"));
+    assert.equal(await evaluate("library.tracks.length"),0);
+    assert.equal(await evaluate("queue.order.length"),0);
+    console.log("Guest library and queue isolated");
+  }
 } finally {
   ws?.close();
   gui?.kill();
