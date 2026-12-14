@@ -332,6 +332,19 @@ async fn full_provider_import_replaces_only_its_own_likes() {
     assert_eq!(put(data(1, json!([]))).await.0, StatusCode::CONFLICT);
     let (_, kept) = request(&app, Method::GET, "/v2/likes", Some(&token), None).await;
     assert_eq!(kept["entries"].as_array().unwrap().len(), 3);
+    let (_, synced) = request(&app, Method::GET, "/v2/sync", Some(&token), None).await;
+    assert_eq!(synced["revision"], kept["revision"]);
+    assert_eq!(
+        synced["details"],
+        serde_json::Value::Array(
+            kept["entries"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|row| row["track"].clone())
+                .collect()
+        )
+    );
     assert_eq!(
         put(data(2, json!([]))).await,
         (StatusCode::OK, json!({"revision":3}))

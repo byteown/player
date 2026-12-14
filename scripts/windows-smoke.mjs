@@ -42,10 +42,16 @@ try {
   const added=await fetch(origin+"/v2/imports",{
     method:"PUT",headers:{"content-type":"application/json",authorization:"Bearer "+token},
     body:JSON.stringify({base_revision:0,connection:{service:"spotify",account_id:"smoke-provider",display_name:"Test Spotify"},tracks:[
-      {source:{kind:"remote",service:"spotify",track_id:"abcdef0123456789012345"},metadata:{title:"Zenith",artists:["S"]}},
+      {source:{kind:"remote",service:"spotify",track_id:"abcdef0123456789012345"},metadata:{title:"Zenith",artists:["S"],album:"Nightfall",duration_ms:182000}},
       {source:{kind:"remote",service:"spotify",track_id:"abcdef0123456789012346"},metadata:{title:"Amber",artists:["T"]}}]})
   });
   assert.equal(added.status,200);
+  const second=await fetch(origin+"/v2/imports",{
+    method:"PUT",headers:{"content-type":"application/json",authorization:"Bearer "+token},
+    body:JSON.stringify({base_revision:1,connection:{service:"yandex_music",account_id:"smoke-yandex",display_name:"Test Yandex"},tracks:[
+      {source:{kind:"remote",service:"yandex_music",track_id:"12345"},metadata:{title:"Zenith",artists:["S"],album:"Nightfall",duration_ms:182400}}]})
+  });
+  assert.equal(second.status,200);
   const env = {...process.env,
     PLAYER_GUI_SERVER_URL:origin,PLAYER_GUI_GUEST_DB:path.join(dir,"guest.sqlite3"),
     PLAYER_GUI_ACCOUNT_DB:path.join(dir,"cache.sqlite3"),PLAYER_GUI_SESSION_NAMESPACE:"desktop-check-"+inspect,
@@ -88,6 +94,30 @@ try {
   assert.deepEqual(await evaluate("[...document.querySelectorAll('#tracks .song')].map(e=>e.textContent)"),["Amber","Zenith"]);
   await evaluate("(()=>{const s=document.querySelector('#library-sort');s.value='oldest';s.dispatchEvent(new Event('change'));return true;})()");
   await waitFor(()=>evaluate("document.querySelector('#tracks .song')?.textContent==='Zenith'"));
+  await waitFor(()=>evaluate("!busy && document.querySelector('#tracks select')?.options.length===2"));
+  assert.match(await evaluate("document.querySelector('#tracks tr').textContent"),/Nightfall · 3:02/);
+  await evaluate("(()=>{ const sel=document.querySelector('#tracks select');sel.selectedIndex=1;sel.dispatchEvent(new Event('change'));return true; })()");
+  assert.match(await evaluate("document.querySelector('#tracks .like-origin').textContent"),/Яндекс/);
+  const click = selector => evaluate("document.querySelector("+JSON.stringify(selector)+").click()");
+  await click("#tracks .like");
+  await waitFor(()=>evaluate("!busy && library.tracks.length===1"));
+  await click("#filter-own");
+  await waitFor(()=>evaluate("document.querySelectorAll('#tracks .song').length===1"));
+  await click("#tracks .like");
+  await waitFor(()=>evaluate("!busy && library.tracks.length===0"));
+  await click('[data-service="all"]');
+  assert.equal(await evaluate("document.querySelector('#tracks select').options.length"),2);
+  await click("#tracks .visibility");
+  await waitFor(()=>evaluate("!busy && document.querySelectorAll('#tracks .song').length===1"));
+  await click("#filter-hidden");
+  assert.equal(await evaluate("document.querySelector('#tracks .song').textContent"),"Zenith");
+  await click("#tracks .visibility");
+  await waitFor(()=>evaluate("!busy && document.querySelectorAll('#tracks .song').length===0"));
+  await click('[data-service="all"]');
+  assert.equal(await evaluate("document.querySelectorAll('#tracks .song').length"),2);
+  const remote=await (await fetch(origin+"/v2/likes",{headers:{authorization:"Bearer "+token}})).json();
+  assert.equal(remote.entries.length,3);
+  assert.ok(remote.entries.every(row=>row.imported && !row.own));
   await evaluate("document.querySelector('#open-settings').click()");
   await evaluate("document.querySelector('#open-connections').click()");
   await waitFor(()=>evaluate("document.querySelector('#spotify-status')?.textContent?.includes('Client ID')"));
@@ -134,7 +164,7 @@ try {
   await evaluate("document.querySelector('#open-settings').click()");
   await evaluate("document.querySelector('#signout').click()");
   await waitFor(()=>evaluate("document.querySelector('#signin')?.hidden === false"));
-  console.log("OK WebView2: sign-in, imported tracks, sorting, three provider settings, narrow viewport, sign-out");
+  console.log("OK WebView2: sign-in, grouped imports, source selection, likes, hiding, sorting, three provider settings, narrow viewport, sign-out");
 } finally {
   ws?.close();
   gui?.kill();

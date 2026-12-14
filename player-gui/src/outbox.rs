@@ -1,6 +1,7 @@
 use std::{path::PathBuf, time::Duration};
 
 use player_library::{
+    SourceId,
     sync::{Change, Snapshot, Update},
     v1,
 };
@@ -34,6 +35,10 @@ impl Outbox {
                  scope TEXT PRIMARY KEY, revision INTEGER NOT NULL,
                  data TEXT NOT NULL CHECK(json_valid(data))
              );
+             CREATE TABLE IF NOT EXISTS hidden_sources (
+                 scope TEXT NOT NULL, service TEXT NOT NULL, track_id TEXT NOT NULL,
+                 PRIMARY KEY(scope,service,track_id)
+             );
              CREATE TABLE IF NOT EXISTS pending (
                  sequence INTEGER PRIMARY KEY,
                  scope TEXT NOT NULL,
@@ -44,6 +49,43 @@ impl Outbox {
              CREATE INDEX IF NOT EXISTS pending_scope_sequence ON pending(scope, sequence);",
         )?;
         Ok(db)
+    }
+
+    pub fn hidden(&self, scope: &str) -> rusqlite::Result<Vec<SourceId>> {
+        let db = self.open()?;
+        db.prepare(
+            "SELECT service,track_id FROM hidden_sources WHERE scope=?1 ORDER BY service,track_id",
+        )?
+        .query_map([scope], |row| {
+            SourceId::from_storage(&row.get::<_, String>(0)?, row.get(1)?)
+                .ok_or(rusqlite::Error::InvalidQuery)
+        })?
+        .collect()
+    }
+
+    pub fn set_hidden(
+        &self,
+        scope: &str,
+        sources: &[SourceId],
+        hidden: bool,
+    ) -> rusqlite::Result<()> {
+        let mut db = self.open()?;
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        for id in sources {
+            if !id.is_valid() || id.service().is_none() {
+                return Err(rusqlite::Error::InvalidQuery);
+            }
+            let (service, key) = id.storage_key();
+            tx.execute(
+                if hidden {
+                    "INSERT OR IGNORE INTO hidden_sources(scope,service,track_id) VALUES (?1,?2,?3)"
+                } else {
+                    "DELETE FROM hidden_sources WHERE scope=?1 AND service=?2 AND track_id=?3"
+                },
+                params![scope, service, key],
+            )?;
+        }
+        tx.commit()
     }
 
     pub fn queue(&self, scope: &str, change: &Change) -> rusqlite::Result<()> {

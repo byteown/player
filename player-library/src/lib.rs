@@ -2,6 +2,7 @@
 
 mod matching;
 mod model;
+mod projection;
 #[cfg(feature = "sqlite")]
 pub mod sqlite;
 pub mod sync;

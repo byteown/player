@@ -34,6 +34,9 @@ pub struct Snapshot {
     pub settings: Settings,
     #[serde(default)]
     pub imported: Vec<v1::Track>,
+    /// Recorded in the same transaction, ordered by first insertion.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub details: Vec<Track>,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]

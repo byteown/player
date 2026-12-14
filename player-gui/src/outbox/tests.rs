@@ -25,6 +25,7 @@ fn isolated_intents_survive_reopen_and_rebase_only_after_conflict() {
         },
         settings: Default::default(),
         imported: Vec::new(),
+        details: Vec::new(),
     };
     for scope in [mine, other] {
         cache.save_snapshot(scope, &old).unwrap();
@@ -76,4 +77,46 @@ fn isolated_intents_survive_reopen_and_rebase_only_after_conflict() {
         cache.project(other).unwrap().unwrap().0.settings.sort,
         projected.settings.sort
     );
+}
+
+#[test]
+fn hiding_is_local_scoped_atomic_and_reversible() {
+    let path = Fixture(std::env::temp_dir().join(format!(
+        "player-hidden-{}-{}.sqlite3",
+        std::process::id(),
+        std::time::UNIX_EPOCH.elapsed().unwrap().as_nanos()
+    )));
+    let cache = Outbox::new(path.0.clone());
+    let a = SourceId::Remote {
+        service: Service::Spotify,
+        track_id: "one".into(),
+    };
+    let b = SourceId::Remote {
+        service: Service::YouTube,
+        track_id: "two".into(),
+    };
+    let group = [a, b];
+    cache.set_hidden("one", &group, true).unwrap();
+    drop(cache);
+    let cache = Outbox::new(path.0.clone());
+    assert_eq!(cache.hidden("one").unwrap(), group);
+    assert!(cache.hidden("two").unwrap().is_empty());
+    assert!(
+        cache
+            .set_hidden(
+                "one",
+                &[
+                    group[0].clone(),
+                    SourceId::Local {
+                        fingerprint: "".into()
+                    }
+                ],
+                false
+            )
+            .is_err()
+    );
+    assert_eq!(cache.hidden("one").unwrap(), group);
+    cache.set_hidden("one", &group, false).unwrap();
+    assert!(cache.hidden("one").unwrap().is_empty());
+    assert!(cache.freeze_head("one", 0).unwrap().is_none());
 }

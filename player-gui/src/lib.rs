@@ -348,6 +348,30 @@ async fn add_track(
 }
 
 #[tauri::command]
+async fn set_hidden(
+    client: State<'_, Arc<Client>>,
+    sources: Vec<player_library::SourceId>,
+    hidden: bool,
+) -> Result<Vec<player_library::SourceId>, ClientError> {
+    request(client, move |client| client.set_hidden(sources, hidden)).await
+}
+
+#[tauri::command]
+async fn like_source(
+    client: State<'_, Arc<Client>>,
+    revision: i64,
+    track: client::Track,
+) -> Result<Changed, ClientError> {
+    if !track.is_valid() {
+        return Err(ClientError::InvalidTrack);
+    }
+    request(client, move |client| {
+        client.change(revision, Change::Like { track })
+    })
+    .await
+}
+
+#[tauri::command]
 async fn remove_track(
     client: State<'_, Arc<Client>>,
     guest: State<'_, Arc<Guest>>,
@@ -463,6 +487,8 @@ pub fn run() {
             set_library_sort,
             add_track,
             remove_track,
+            like_source,
+            set_hidden,
             open_track,
             choose_audio,
             playback

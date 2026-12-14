@@ -85,6 +85,7 @@ function showSignin(text = "", createAccount = false, fromGuest = false) {
     youtube.close();
     renderPlayback(null);
   }
+  clearRows();
   library = null;
   guestMode = false;
   returningToGuest = fromGuest;
@@ -131,6 +132,7 @@ function showLibrary(login, newLibrary, local = false) {
     youtube.close();
     renderPlayback(null);
   }
+  clearRows();
   library = null;
   guestMode = local;
   returningToGuest = false;
@@ -164,32 +166,22 @@ function setLibrary(newLibrary, changed = false) {
 
 function render() {
   const query = $("search").value.trim().toLocaleLowerCase("ru");
-  const tracks = library.tracks.map((track) => ({ ...track, own: true }));
-  const keys = new Set(tracks.map((track) => `${track.service}/${track.track_id}`));
-  for (const track of library.imported ?? []) {
-    if (!keys.has(`${track.service}/${track.track_id}`)) tracks.push(track);
-  }
-  const filtered = tracks.filter((track) => (
-    (service === "all" || track.service === service)
-    && [track.title, track.artist].some((value) => value.toLocaleLowerCase("ru").includes(query))
-  ));
-  switch (library.settings?.sort ?? "newest") {
-    case "newest":
-      filtered.reverse();
-      break;
-    case "title":
-      filtered.sort((a, b) => trackCompare.compare(a.title, b.title));
-      break;
-    case "artist":
-      filtered.sort((a, b) => trackCompare.compare(a.artist, b.artist) || trackCompare.compare(a.title, b.title));
-      break;
-  }
-  const count = tracks.length;
+  const rowsByRecording = currentRows(library);
+  const filtered = visibleRows(rowsByRecording, service, query, library.settings?.sort ?? "newest");
+  const count = rowsByRecording.filter(row => !row.hidden).length;
+  $("filter-hidden").hidden = guestMode;
+  $("filter-own").hidden = guestMode;
   $("track-count").textContent = `${numberFormat.format(count)} ${trackWords[pluralRules.select(count)]}`;
   $("results").hidden = filtered.length === 0;
   $("empty").hidden = filtered.length !== 0;
   $("empty-title").textContent = count ? "Ничего не найдено" : "Пока нет лайкнутых треков";
-  if (count) {
+  if (service === "hidden" && !query) {
+    $("empty-title").textContent = "Нет скрытых записей";
+    $("empty-copy").textContent = "Здесь появятся записи, скрытые на этом устройстве.";
+  } else if (!count && rowsByRecording.length) {
+    $("empty-title").textContent = "Все записи скрыты";
+    $("empty-copy").textContent = "Открой «Скрытые», чтобы вернуть записи.";
+  } else if (count) {
     $("empty-copy").textContent = "Измени запрос или выбери другой сервис.";
   } else {
     $("empty-copy").textContent = guestMode
@@ -202,51 +194,6 @@ function render() {
   }
   $("tracks").replaceChildren(rows);
   $("show-more").hidden = visibleLimit >= filtered.length;
-}
-
-function trackRow(track) {
-  const row = document.createElement("tr");
-  const details = row.insertCell();
-  const title = document.createElement("button");
-  title.type = "button";
-  title.className = "song";
-  title.textContent = track.title;
-  const providerName = providers[track.service] ?? track.service;
-  const embedded = embeddedProviders.has(track.service) && !guestMode;
-  title.setAttribute("aria-label", embedded
-    ? `Воспроизвести «${track.title}»`
-    : `Открыть «${track.title}» в ${providerName}`);
-  title.addEventListener("click", async () => {
-    message("library-message");
-    try {
-      if (embedded) await playProvider(track, providerCommands[track.service]);
-      else await invoke("open_track", { service: track.service, trackId: track.track_id });
-    } catch (error) {
-      message("library-message", errors[error] ?? errors.unexpected);
-    }
-  });
-  const artist = document.createElement("span");
-  artist.className = "artist";
-  artist.textContent = track.artist;
-  details.append(title, artist);
-
-  const provider = row.insertCell();
-  provider.className = "provider";
-  provider.textContent = providerName;
-
-  const remove = document.createElement("button");
-  remove.type = "button";
-  remove.className = "plain remove";
-  remove.textContent = "×";
-  remove.title = "Снять лайк Player";
-  remove.setAttribute("aria-label", `Снять лайк Player с «${track.title}»`);
-  remove.addEventListener("click", () => change("remove_track", {
-    service: track.service,
-    trackId: track.track_id,
-  }, "library-message"));
-  const action = row.insertCell();
-  if (track.own) action.append(remove);
-  return row;
 }
 
 function actionError(error, target) {

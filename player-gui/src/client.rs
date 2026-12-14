@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize};
 use url::{Host, Url};
 
 pub use player_library::v1::{Change, Service, Snapshot as Library, Track};
-use player_library::{Settings, Sort, sync, v1::Update};
+use player_library::{Recording, Settings, Sort, SourceId, sync, v1::Update};
 
 #[derive(Deserialize)]
 struct Session {
@@ -63,7 +63,8 @@ pub struct LibraryView {
     #[serde(flatten)]
     pub snapshot: Library,
     pub settings: Settings,
-    pub imported: Vec<Track>,
+    pub recordings: Vec<Recording>,
+    pub hidden: Vec<SourceId>,
     pub pending: usize,
     pub offline: bool,
 }
@@ -73,7 +74,8 @@ impl From<Library> for LibraryView {
         Self {
             snapshot,
             settings: Settings::default(),
-            imported: Vec::new(),
+            recordings: Vec::new(),
+            hidden: Vec::new(),
             pending: 0,
             offline: false,
         }
@@ -226,9 +228,10 @@ impl Client {
                 .map_err(cache_error)?
                 .ok_or(ClientError::AccountStorage)?;
             LibraryView {
+                recordings: snapshot.recordings(),
+                hidden: outbox.hidden(&scope).map_err(cache_error)?,
                 snapshot: snapshot.library,
                 settings: snapshot.settings,
-                imported: snapshot.imported,
                 pending,
                 offline: false,
             }
@@ -317,6 +320,32 @@ impl Client {
         let session = current.as_ref().ok_or(ClientError::SignedOut)?;
 
         self.sync(session, force)
+    }
+
+    pub fn set_hidden(
+        &self,
+        sources: Vec<SourceId>,
+        hidden: bool,
+    ) -> Result<Vec<SourceId>, ClientError> {
+        if sources.is_empty()
+            || sources.len() > 100_000
+            || sources
+                .iter()
+                .any(|id| !id.is_valid() || id.service().is_none())
+        {
+            return Err(ClientError::InvalidTrack);
+        }
+        let current = self.session.lock().map_err(|_| ClientError::Unexpected)?;
+        let session = current
+            .as_ref()
+            .filter(|s| !s.expired())
+            .ok_or(ClientError::SignedOut)?;
+        let scope = self.scope(session);
+        let outbox = self.outbox.as_ref().ok_or(ClientError::AccountStorage)?;
+        outbox
+            .set_hidden(&scope, &sources, hidden)
+            .map_err(cache_error)?;
+        outbox.hidden(&scope).map_err(cache_error)
     }
 
     pub fn music_library(&self) -> Result<player_library::Library, ClientError> {
@@ -426,9 +455,10 @@ impl Client {
             .map_err(cache_error)?
             .ok_or(ClientError::Unavailable)?;
         Ok(LibraryView {
+            recordings: snapshot.recordings(),
+            hidden: outbox.hidden(&scope).map_err(cache_error)?,
             snapshot: snapshot.library,
             settings: snapshot.settings,
-            imported: snapshot.imported,
             pending,
             offline,
         })

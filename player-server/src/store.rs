@@ -100,6 +100,10 @@ impl Store {
             library: own_snapshot(&tx, account_id, revision)?,
             settings: read_settings(&tx, account_id)?,
             imported: liked_tracks(&tx, account_id, true)?,
+            details: read_entries(&tx, account_id)?
+                .into_iter()
+                .map(|entry| entry.track)
+                .collect(),
         }))
     }
 
@@ -108,13 +112,7 @@ impl Store {
         let Some((account_id, revision)) = session_account(&tx, digest)? else {
             return Ok(None);
         };
-        let entries = tx
-            .prepare(
-                "SELECT service, track_id, title, artist, metadata, own, imported
-             FROM likes WHERE account_id = ?1 ORDER BY rowid",
-            )?
-            .query_map([account_id], read_entry)?
-            .collect::<rusqlite::Result<_>>()?;
+        let entries = read_entries(&tx, account_id)?;
         let connections = tx
             .prepare(
                 "SELECT service, provider_account_id, display_name, last_sync_at
@@ -348,6 +346,15 @@ fn bump_revision(db: &Connection, account_id: i64) -> rusqlite::Result<i64> {
         [account_id],
         |row| row.get(0),
     )
+}
+
+fn read_entries(tx: &Connection, account_id: i64) -> rusqlite::Result<Vec<player_library::Entry>> {
+    tx.prepare(
+        "SELECT service, track_id, title, artist, metadata, own, imported
+             FROM likes WHERE account_id = ?1 ORDER BY rowid",
+    )?
+    .query_map([account_id], read_entry)?
+    .collect()
 }
 
 fn own_snapshot(transaction: &Connection, account_id: i64, revision: i64) -> Result<Snapshot> {

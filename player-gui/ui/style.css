@@ -378,3 +378,25 @@ body:has(.local-player:not([hidden])) .sidebar { height: calc(100vh - 76px); }
   background: black;
 }
 #youtube-frame iframe { width: 100%; height: 100%; display: block; border: 0; }
+
+th:last-child { width: 96px; }
+.track-details { display: flex; align-items: center; gap: 10px; }
+.track-details img { width: 46px; height: 46px; object-fit: cover; border-radius: 6px; }
+.track-text { flex: 1; min-width: 0; }
+.track-actions { text-align: center; }
+.track-actions button { padding: 2px 4px; display: block; margin: auto; min-height: 28px; }
+.like { font-size: 19px; line-height: 1; }
+.like[aria-pressed="true"] { color: var(--accent); }
+.track-actions .visibility, .like-origin { display: block; color: var(--muted); font-size: 12px; }
+.provider select {
+  max-width: 100%; color: inherit; background: var(--surface);
+  border: 1px solid var(--border); border-radius: 6px; padding: 4px;
+}
+@media (max-width: 690px) {
+  th:last-child { width: 69px; }
+  th:nth-child(2) { width: 92px; }
+  th, td { padding: 7px 5px; }
+  .track-details { gap: 5px; }
+  .track-details img { width: 28px; height: 28px; }
+  .provider { overflow-wrap: anywhere; }
+}

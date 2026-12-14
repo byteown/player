@@ -7,6 +7,7 @@
   <title>Player</title>
   <link rel="stylesheet" href="style.css">
   <script src="app.js" defer></script>
+  <script src="recordings.js" defer></script>
   <script src="youtube.js" defer></script>
   <script src="playback.js" defer></script>
 </head>
@@ -84,10 +85,14 @@
               <option value="oldest">Сначала старые</option>
               <option value="title">По названию</option>
               <option value="artist">По исполнителю</option>
+              <option value="album">По альбому</option>
+              <option value="duration">По длительности</option>
             </select>
           </label>
           <div id="providers" class="providers" aria-label="Фильтр по сервису">
             <button type="button" class="filter" data-service="all" aria-pressed="true">Все</button>
+            <button id="filter-own" type="button" class="filter" data-service="own" aria-pressed="false">Лайки Player</button>
+            <button id="filter-hidden" type="button" class="filter" data-service="hidden" aria-pressed="false">Скрытые</button>
             <button type="button" class="filter" data-service="spotify" aria-pressed="false">Spotify</button>
             <button type="button" class="filter" data-service="yandex_music" aria-pressed="false">Яндекс Музыка</button>
             <button type="button" class="filter" data-service="youtube" aria-pressed="false">YouTube</button>
