@@ -149,6 +149,20 @@ fn collect_ids(
 }
 
 #[derive(Deserialize)]
+struct SearchPage {
+    items: Vec<SearchItem>,
+}
+#[derive(Deserialize)]
+struct SearchItem {
+    id: SearchId,
+}
+#[derive(Deserialize)]
+struct SearchId {
+    #[serde(rename = "videoId")]
+    video_id: String,
+}
+
+#[derive(Deserialize)]
 struct Videos {
     items: Vec<Video>,
 }
@@ -202,6 +216,19 @@ fn duration_ms(iso: &str) -> Option<u64> {
     seconds.checked_mul(1000)
 }
 impl Videos {
+    // Unlike a library snapshot, search results can safely omit unavailable items.
+    fn eligible(self, ids: &[String]) -> Vec<Track> {
+        self.items
+            .into_iter()
+            .filter(|v| ids.contains(&v.id) && v.status.embeddable)
+            .filter_map(|video| {
+                let id = video.id.clone();
+                Videos { items: vec![video] }.music(&[id], true).ok()?.pop()
+            })
+            .filter(|track| track.metadata.duration_ms.is_some())
+            .collect()
+    }
+
     fn music(self, ids: &[String], require_embed: bool) -> Result<Vec<Track>, Error> {
         if self.items.len() != ids.len() {
             return Err(Error::TrackUnavailable);
@@ -311,6 +338,7 @@ impl Catalog for YouTube {
         CatalogCapabilities {
             likes: true,
             metadata: true,
+            search: true,
             ..Default::default()
         }
     }
@@ -334,6 +362,41 @@ impl Catalog for YouTube {
             tracks,
             next: None,
         })
+    }
+    fn search(&mut self, query: &str, limit: std::num::NonZeroUsize) -> Result<Vec<Track>, Error> {
+        if query.trim().is_empty() || query.len() > 512 {
+            return Ok(Vec::new());
+        }
+        let page: SearchPage = self.get(
+            "search",
+            &[
+                ("part", "snippet"),
+                ("type", "video"),
+                ("videoCategoryId", "10"),
+                ("videoEmbeddable", "true"),
+                ("videoSyndicated", "true"),
+                ("maxResults", &limit.get().min(20).to_string()),
+                ("q", query),
+            ],
+        )?;
+        let ids: Vec<_> = page
+            .items
+            .into_iter()
+            .map(|item| item.id.video_id)
+            .filter(|id| id.len() == 11 && identifier(id))
+            .take(limit.get().min(20))
+            .collect();
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let videos: Videos = self.get(
+            "videos",
+            &[
+                ("part", "snippet,contentDetails,status"),
+                ("id", &ids.join(",")),
+            ],
+        )?;
+        Ok(videos.eligible(&ids))
     }
     fn track(&mut self, source: &SourceId) -> Result<Track, Error> {
         let SourceId::Remote {
@@ -425,6 +488,18 @@ mod tests {
         for value in ["PT", "PT0S", "PT1S2M", "PT999999999999999999999H", "PT2D"] {
             assert_eq!(duration_ms(value), None);
         }
+    }
+    #[test]
+    fn search_excludes_restricted_or_unrequested_results() {
+        let ids = [FIRST.to_owned(), SECOND.to_owned()];
+        let tracks = videos(vec![
+            video(SECOND, "10", false),
+            video(FIRST, "10", true),
+            video("0123456789X", "10", true),
+        ])
+        .eligible(&ids);
+        assert_eq!(tracks.len(), 1);
+        assert_eq!(tracks[0].source.storage_key(), ("youtube", FIRST));
     }
     struct EmptyVault;
     impl CredentialStore for EmptyVault {

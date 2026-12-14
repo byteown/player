@@ -401,7 +401,9 @@ th:last-child { width: 96px; }
   .provider { overflow-wrap: anywhere; }
 }
 
-#open-queue { margin-top: 16px; }
+.listening-modes, #flow-feedback { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.listening-modes { margin-top: 18px; }
+#flow-feedback { justify-content: center; margin-bottom: 10px; font-size: 13px; }
 .queue-controls { display: flex; flex-wrap: wrap; gap: 6px; margin-block: 14px; }
 #queue-dialog { width: min(94vw, 600px); }
 #queue-list { margin: 0; padding: 0; }

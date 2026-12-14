@@ -83,12 +83,24 @@ try {
     if(packet.error)throw new Error(packet.error.message);
     return packet.result;
   }
+  async function capture(name) {
+    if (!process.argv.includes("--screens")) return;
+    await sleep(230);
+    const {data}=await cdp("Page.captureScreenshot",{format:"png"});
+    await fs.writeFile(path.join(dir,name+".png"),Buffer.from(data,"base64"));
+  }
   async function evaluate(expression){
     const value=await cdp("Runtime.evaluate",{expression,returnByValue:true,awaitPromise:true});
     if(value.exceptionDetails)throw new Error("UI evaluation failed");
     return value.result.value;
   }
   await waitFor(()=>evaluate("document.querySelector('#signin')?.hidden === false"));
+  await capture("signin");
+  if (process.argv.includes("--screens")) {
+    await evaluate("document.querySelector('#toggle-auth').click()");
+    await capture("register");
+    await evaluate("document.querySelector('#toggle-auth').click()");
+  }
   const login = () => evaluate("(()=>{ const f=document.querySelector('#signin-form');f.elements.login.value="+JSON.stringify(account.login)+";f.elements.password.value="+JSON.stringify(account.password)+";f.requestSubmit();return true;})()");
   await login();
   await waitFor(()=>evaluate("document.querySelector('#workspace')?.hidden === false && document.querySelectorAll('#tracks .song').length===2"));
@@ -117,11 +129,13 @@ try {
   await click('[data-service="all"]');
   assert.equal(await evaluate("document.querySelectorAll('#tracks .song').length"),2);
   await waitFor(()=>evaluate("queueOwner?.ready"));
+  await capture("library");
   await click("#tracks .enqueue");
   await click("#tracks tr:nth-child(2) .insert-next");
   await click("#open-queue");
   assert.equal(await evaluate("document.querySelectorAll('#queue-list li').length"),2);
   assert.match(await evaluate("document.querySelector('#queue-list li').textContent"),/Amber/);
+  await capture("queue");
   await click("#queue-list li button:nth-child(3)");
   assert.match(await evaluate("document.querySelector('#queue-list li').textContent"),/Zenith/);
   await click("#queue-list li button:last-child");
@@ -131,6 +145,7 @@ try {
   assert.equal(remote.entries.length,3);
   assert.ok(remote.entries.every(row=>row.imported && !row.own));
   await evaluate("document.querySelector('#open-settings').click()");
+  await capture("settings");
   await evaluate("document.querySelector('#open-connections').click()");
   await waitFor(()=>evaluate("document.querySelector('#spotify-status')?.textContent?.includes('Client ID')"));
   assert.equal(await evaluate("document.querySelector('#spotify-connect').hidden"),true);
@@ -138,9 +153,11 @@ try {
   assert.equal(await evaluate("document.querySelector('#yandex-connect').hidden"),true);
   await waitFor(()=>evaluate("document.querySelector('#youtube-status')?.textContent?.includes('Google')"));
   assert.equal(await evaluate("document.querySelector('#youtube-connect').hidden"),true);
+  await capture("connections");
   await cdp("Emulation.setDeviceMetricsOverride",{width:375,height:720,deviceScaleFactor:1,mobile:false});
   assert.equal(await evaluate("document.documentElement.scrollWidth <= innerWidth"),true);
   await evaluate("document.querySelector('#connections-dialog').close()");
+  await capture("narrow");
   assert.equal(await evaluate("embeddedProviders.has('youtube')"),true);
   await click("#open-settings");
   await click("#signout");
@@ -150,6 +167,17 @@ try {
   await waitFor(()=>evaluate("!busy && queueOwner?.ready && queue.order.length === 1"));
   assert.equal(await evaluate("queue.current"),null);
   assert.equal(await evaluate("queue.order[0].sources[0].title"),"Amber");
+  if (process.argv.includes("--flow")) {
+    await click("#start-flow");
+    await waitFor(()=>evaluate("!flow && document.querySelector('#library-message').textContent.includes('Нет доступных рекомендаций')"));
+    assert.equal(await evaluate("queue.order.length"),1);
+    assert.equal(await evaluate("queue.order[0].sources[0].title"),"Amber");
+    await click("#listen-liked");
+    await waitFor(()=>evaluate("queue.order.length===2 && !queue.active"));
+    assert.equal(await evaluate("queue.repeat"),"off");
+    assert.equal(await evaluate("flow"),null);
+    console.log("Independent queue and empty flow verified");
+  }
   if (process.argv.includes("--mixed")) {
     // Pretend the native file chooser registered a silent PCM fixture.
     // These paths only exist inside this run's isolated temporary directory.
@@ -174,6 +202,7 @@ try {
     for(const [index,service] of [[0,"local"],[1,"youtube"],[2,"local"]]){
       await waitFor(()=>evaluate("queue.index === "+index+" && localPlayback?.source === '"+service+"' && localPlayback.state === 'playing' && localPlayback.position > 0"),45000);
       console.log("Playback confirmed",index,service);
+      await capture("playing-"+index);
       if (index===0 && process.argv.includes("--media")) {
         assert.equal(await evaluate("nativeMedia"),true,"SMTC subscription unavailable");
         await waitFor(()=>evaluate("mediaPublished && JSON.parse(mediaSignature).status==='playing'"),1500);

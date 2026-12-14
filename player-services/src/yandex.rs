@@ -128,6 +128,7 @@ impl Id {
 #[serde(rename_all = "camelCase")]
 struct YandexTrack {
     id: Id,
+    available: Option<bool>,
     title: String,
     version: Option<String>,
     cover_uri: Option<String>,
@@ -576,6 +577,7 @@ impl Catalog for Yandex {
                 group
                     .results
                     .into_iter()
+                    .filter(|track| track.available == Some(true))
                     .take(limit.get())
                     .map(|track| track.into_track().map(|(_, track)| track))
                     .collect()

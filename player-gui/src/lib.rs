@@ -134,6 +134,22 @@ async fn restore_session(
 }
 
 #[tauri::command]
+async fn flow_candidates(
+    client: State<'_, Arc<Client>>,
+    service: Service,
+    query: String,
+) -> Result<Vec<player_library::Track>, ClientError> {
+    request(client, move |client| match service {
+        Service::YouTube => client.youtube_candidates(&query),
+        Service::YandexMusic if cfg!(feature = "yandex-playback") => {
+            client.yandex_candidates(&query)
+        }
+        _ => Err(ClientError::InvalidTrack),
+    })
+    .await
+}
+
+#[tauri::command]
 async fn spotify_status(
     client: State<'_, Arc<Client>>,
 ) -> Result<client::ConnectionStatus, ClientError> {
@@ -520,6 +536,7 @@ pub fn run() {
             register_account,
             sign_out,
             restore_session,
+            flow_candidates,
             spotify_status,
             spotify_begin,
             spotify_finish,

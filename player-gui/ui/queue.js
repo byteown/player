@@ -14,7 +14,7 @@ function drawQueue() {
   $("queue-repeat").textContent = {off:"Без повтора", one:"Повтор трека", all:"Повтор очереди"}[queue.repeat];
   $("queue-empty").hidden = queue.order.length !== 0;
   $("queue-clear").disabled = queue.order.length === 0;
-  if (queue.active) {
+  if (queue.active && !flow) {
     $("local-prev").disabled = !queue.neighbor(-1);
     $("local-next").disabled = !queue.neighbor(1);
     publishMedia(localPlayback);
@@ -69,7 +69,7 @@ function stopQueue() {
 }
 
 function clearQueue() {
-  if (queue.active) stopQueue();
+  if (queue.active && !flow) stopQueue();
   queue.clear();
   if (queueDialog.open) queueDialog.close();
   drawQueue();
@@ -77,6 +77,7 @@ function clearQueue() {
 
 function startEntry(entry, attempted = new Set()) {
   if (!entry || attempted.has(entry) || choosingAudio || !queue.select(entry)) return;
+  stopFlow();
   const position = entry === resumeEntry ? resumePosition : 0;
   resumeEntry = null;
   resumePosition = 0;

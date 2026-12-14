@@ -77,6 +77,22 @@ impl Client {
         })
     }
 
+    pub fn yandex_candidates(
+        &self,
+        query: &str,
+    ) -> Result<Vec<player_library::Track>, ClientError> {
+        use player_services::Catalog;
+        self.with_yandex(|_, adapter| {
+            adapter
+                .restore()
+                .map_err(provider_error)?
+                .ok_or(ClientError::YandexDisconnected)?;
+            adapter
+                .search(query, std::num::NonZeroUsize::new(12).unwrap())
+                .map_err(provider_error)
+        })
+    }
+
     pub fn yandex_import(&self) -> Result<(), ClientError> {
         self.with_yandex(|session, adapter| {
             self.import_provider(

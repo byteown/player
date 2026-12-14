@@ -20,7 +20,8 @@ function localText(element, text) {
 
 function renderPlayback(snapshot, error = "") {
   localPlayback = snapshot;
-  queueEvent(snapshot);
+  if (flow) flowEvent(snapshot);
+  else queueEvent(snapshot);
   const notice = error || snapshot?.message || "";
   const hasTrack = !!snapshot?.title;
   $("local-player").hidden = !hasTrack && !notice;
@@ -31,11 +32,11 @@ function renderPlayback(snapshot, error = "") {
   const service = providers[snapshot?.source];
   const waiting = snapshot?.state === "loading" || snapshot?.state === "buffering";
   localText($("local-title"), snapshot?.title || "Локальный плеер");
-  localText($("local-status"), service
+  localText($("local-status"), flow ? "Поток · " + (service ?? "Подбор") : service
     ? (waiting ? "Загрузка…" : service)
     : stopped ? (hasTrack ? "Очередь завершена" : "") : "Локальный файл");
-  $("local-prev").disabled = queue.active ? !queue.neighbor(-1) : !snapshot?.has_previous;
-  $("local-next").disabled = queue.active ? !queue.neighbor(1) : !snapshot?.has_next;
+  $("local-prev").disabled = flow ? true : queue.active ? !queue.neighbor(-1) : !snapshot?.has_previous;
+  $("local-next").disabled = flow ? false : queue.active ? !queue.neighbor(1) : !snapshot?.has_next;
   localToggle.disabled = !hasTrack || waiting || Boolean(service && stopped);
   const canPlay = stopped || snapshot.paused;
   const toggleLabel = canPlay ? "Воспроизвести" : "Пауза";
@@ -57,14 +58,20 @@ function renderPlayback(snapshot, error = "") {
   publishMedia(snapshot);
 }
 
+let lastSwitch = Promise.resolve();
 async function playProvider(track, command, position = 0) {
   if (choosingAudio) return;
   const action = ++playbackAction;
   playbackRequests++;
+  let release;
+  const previous = lastSwitch;
+  lastSwitch = new Promise(resolve => { release = resolve; });
   youtube.close();
-  const volume = queue.active ? queueVolume : localPlayback?.volume ?? localVolume.valueAsNumber;
+  const volume = flow ? flow.volume : queue.active ? queueVolume : localPlayback?.volume ?? localVolume.valueAsNumber;
   renderPlayback(null, "Подключаем источник…");
   try {
+    await previous;
+    if (action !== playbackAction) return;
     await invoke("playback", { control: { type: "close" } });
     if (action !== playbackAction) return;
     if (command === "youtube") {
@@ -80,18 +87,24 @@ async function playProvider(track, command, position = 0) {
   } catch (error) {
     if (action === playbackAction) renderPlayback({state:"error"}, String(error));
   } finally {
+    release();
     playbackRequests--;
   }
 }
 
 async function controlPlayback(type, value = {}) {
+  if (flow && type === "next") return react("skip");
+  if (flow && type === "previous") return;
   if (queue.active && (type === "previous" || type === "next")) {
     startEntry(queue.neighbor(type === "next" ? 1 : -1));
     return;
   }
   if (type === "close") {
-    queueRun = null;
-    queue.current = null;
+    if (flow) stopFlow();
+    else {
+      queueRun = null;
+      queue.current = null;
+    }
     playbackAction++;
     scheduleQueueSave();
   }
@@ -104,6 +117,8 @@ async function controlPlayback(type, value = {}) {
   const action = ++playbackAction;
   playbackRequests++;
   try {
+    if (type === "close") await lastSwitch;
+    if (action !== playbackAction) return;
     const snapshot = await invoke("playback", { control: { type, ...value } });
     if (action === playbackAction) renderPlayback(snapshot);
   } catch (error) {

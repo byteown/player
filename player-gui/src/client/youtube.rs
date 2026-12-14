@@ -76,6 +76,22 @@ impl Client {
         )
     }
 
+    pub fn youtube_candidates(
+        &self,
+        query: &str,
+    ) -> Result<Vec<player_library::Track>, ClientError> {
+        use player_services::Catalog;
+        self.with_youtube(|_, adapter| {
+            adapter
+                .restore()
+                .map_err(provider_error)?
+                .ok_or(ClientError::YoutubeDisconnected)?;
+            adapter
+                .search(query, std::num::NonZeroUsize::new(12).unwrap())
+                .map_err(provider_error)
+        })
+    }
+
     pub fn youtube_import(&self) -> Result<(), ClientError> {
         self.with_youtube(|session, adapter| {
             self.import_provider(
