@@ -56,10 +56,18 @@ function renderPlayback(snapshot, error = "") {
 }
 
 async function playProvider(track, command) {
+  if (choosingAudio) return;
   const action = ++playbackAction;
   playbackRequests++;
+  youtube.close();
+  const volume = localPlayback?.volume ?? localVolume.valueAsNumber;
   renderPlayback(null, "Подключаем источник…");
   try {
+    if (command === "youtube") {
+      await invoke("playback", { control: { type: "close" } });
+      if (action === playbackAction && library && !guestMode) youtube.open(track, volume);
+      return;
+    }
     const snapshot = await invoke("play_" + command, { trackId: track.track_id, title: track.title });
     if (action === playbackAction) renderPlayback(snapshot);
   } catch (error) {
@@ -70,6 +78,12 @@ async function playProvider(track, command) {
 }
 
 async function controlPlayback(type, value = {}) {
+  if (youtube.active) {
+    if (type !== "close") return youtube.send(type, value);
+    youtube.close();
+    renderPlayback(null);
+    return;
+  }
   const action = ++playbackAction;
   playbackRequests++;
   try {
@@ -83,6 +97,7 @@ async function controlPlayback(type, value = {}) {
 }
 
 async function refreshPlayback() {
+  if (youtube.active) return youtube.send("status");
   if (pollingPlayback || choosingAudio || playbackRequests) return;
   pollingPlayback = true;
   const action = playbackAction;
@@ -99,6 +114,11 @@ async function refreshPlayback() {
 for (const button of document.querySelectorAll(".open-audio")) {
   button.addEventListener("click", async () => {
     if (choosingAudio) return;
+    if (playbackRequests) return;
+    if (youtube.active) {
+      youtube.close();
+      renderPlayback(null);
+    }
     choosingAudio = true;
     button.disabled = true;
     const action = ++playbackAction;

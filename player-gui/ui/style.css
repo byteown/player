@@ -370,3 +370,11 @@ body:has(.local-player:not([hidden])) .sidebar { height: calc(100vh - 76px); }
   body:has(.local-player:not([hidden])) .sidebar { height: auto; }
   .now-icon, .volume > span { display: none; }
 }
+
+#youtube-frame {
+  margin: 0 auto 12px;
+  width: min(100%, 560px);
+  height: clamp(200px, 38vh, 315px);
+  background: black;
+}
+#youtube-frame iframe { width: 100%; height: 100%; display: block; border: 0; }

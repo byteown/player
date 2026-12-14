@@ -17,10 +17,11 @@
       "minHeight": 480
     }],
     "security": {
-      "csp": "default-src 'self'; script-src 'self'; style-src 'self'; connect-src ipc: http://ipc.localhost; img-src 'self' data:"
+      "csp": "default-src 'self'; script-src 'self'; style-src 'self'; connect-src ipc: http://ipc.localhost; img-src 'self' data:; frame-src https://com.byteown.player"
     }
   },
   "bundle": {
-    "active": false
+    "active": false,
+    "resources": ["youtube-frame/"]
   }
 }

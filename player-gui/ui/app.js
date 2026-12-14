@@ -57,7 +57,7 @@ let registering = false;
 let guestMode = false;
 let returningToGuest = false;
 const embeddedProviders = new Set();
-const providerCommands = { spotify: "spotify", yandex_music: "yandex" };
+const providerCommands = { spotify: "spotify", yandex_music: "yandex", youtube: "youtube" };
 for (const [service, command] of Object.entries(providerCommands)) {
   invoke(command + "_embedded_available").then((available) => {
     if (available) embeddedProviders.add(service);
@@ -81,6 +81,10 @@ function status(text, offline = false) {
 }
 
 function showSignin(text = "", createAccount = false, fromGuest = false) {
+  if (youtube.active) {
+    youtube.close();
+    renderPlayback(null);
+  }
   library = null;
   guestMode = false;
   returningToGuest = fromGuest;
@@ -123,6 +127,10 @@ function setRegistration(enabled) {
 }
 
 function showLibrary(login, newLibrary, local = false) {
+  if (youtube.active) {
+    youtube.close();
+    renderPlayback(null);
+  }
   library = null;
   guestMode = local;
   returningToGuest = false;
@@ -588,4 +596,4 @@ async function restoreStartup() {
   }
 }
 
-restoreStartup();
+window.addEventListener("DOMContentLoaded", restoreStartup, {once:true});

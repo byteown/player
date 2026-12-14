@@ -4,6 +4,7 @@ mod guest;
 mod links;
 mod outbox;
 mod session_vault;
+mod youtube_frame;
 
 use std::sync::Arc;
 
@@ -423,6 +424,7 @@ pub fn run() {
             let client =
                 Client::new(&base_url, Some(account_db)).expect("Invalid PLAYER_GUI_SERVER_URL");
             app.manage(Arc::new(client));
+            youtube_frame::setup(app);
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -436,6 +438,7 @@ pub fn run() {
             spotify_cancel,
             spotify_import,
             spotify_disconnect,
+            youtube_frame::youtube_embedded_available,
             youtube_status,
             youtube_begin,
             youtube_finish,

@@ -6,6 +6,7 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 if (process.platform !== "win32") throw new Error("Run this smoke test on Windows");
+const verifyVideo = process.argv.includes("--youtube");
 const dir = await fs.mkdtemp(path.join(os.tmpdir(),"player-webview-smoke-"));
 const sleep = ms => new Promise(resolve => setTimeout(resolve,ms));
 async function freePort(){
@@ -49,7 +50,7 @@ try {
     PLAYER_GUI_SERVER_URL:origin,PLAYER_GUI_GUEST_DB:path.join(dir,"guest.sqlite3"),
     PLAYER_GUI_ACCOUNT_DB:path.join(dir,"cache.sqlite3"),PLAYER_GUI_SESSION_NAMESPACE:"desktop-check-"+inspect,
     WEBVIEW2_USER_DATA_FOLDER:path.join(dir,"profile"),
-    WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS:"--remote-debugging-address=127.0.0.1 --remote-debugging-port="+inspect
+    WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS:"--mute-audio --remote-debugging-address=127.0.0.1 --remote-debugging-port="+inspect
   };
   delete env.PLAYER_YOUTUBE_CLIENT_ID;
   delete env.PLAYER_YOUTUBE_CLIENT_SECRET;
@@ -98,6 +99,38 @@ try {
   await cdp("Emulation.setDeviceMetricsOverride",{width:375,height:720,deviceScaleFactor:1,mobile:false});
   assert.equal(await evaluate("document.documentElement.scrollWidth <= innerWidth"),true);
   await evaluate("document.querySelector('#connections-dialog').close()");
+  assert.equal(await evaluate("embeddedProviders.has('youtube')"),true);
+  if (verifyVideo) {
+    await cdp("Network.enable");
+    ws.addEventListener("message",e=>{
+      const {method,params}=JSON.parse(e.data);
+      if(method==="Network.loadingFailed") console.log("Resource",params.type,params.errorText);
+      if(method==="Network.responseReceived" && ["Document","Script"].includes(params.type))
+        console.log(params.type,new URL(params.response.url).origin,params.response.status);
+    });
+    const video = process.argv.includes("--to-end") ? "jNQXAC9IVRw" : "M7lc1UVf-VE";
+    await evaluate("playProvider({track_id:"+JSON.stringify(video)+",title:'YouTube Player API'},'youtube')");
+    await waitFor(()=>evaluate("document.querySelector('#youtube-frame iframe')?.clientHeight >= 200"));
+    await waitFor(()=>evaluate("document.querySelector('#youtube-frame iframe')?.contentDocument === null"));
+    console.log("Frame loaded under",await evaluate("location.origin"));
+    const result = await waitFor(()=>evaluate("localPlayback?.state === 'playing' && localPlayback?.position > 1 ? 'playing' : document.querySelector('#local-message').textContent || null"),30000);
+    console.log("YouTube result",result);
+    if(result === "playing"){
+      await evaluate("document.querySelector('#local-toggle').click()");
+      await waitFor(()=>evaluate("localPlayback?.state === 'paused'"));
+      const paused = await evaluate("localPlayback.position");
+      console.log("Paused at",paused,"of",await evaluate("localPlayback.duration"));
+      await evaluate("document.querySelector('#local-toggle').click()");
+      await waitFor(()=>evaluate("localPlayback?.state === 'playing' && localPlayback.position > "+(paused+1)));
+      if (process.argv.includes("--to-end")) {
+        await waitFor(()=>evaluate("localPlayback?.finished && localPlayback.state === 'finished'"),180000);
+        console.log("Finished at",await evaluate("localPlayback.position"));
+      }
+      await evaluate("document.querySelector('#local-close').click()");
+      assert.equal(await evaluate("youtube.active"),false);
+    }
+    assert.equal(result,"playing");
+  }
   await evaluate("document.querySelector('#open-settings').click()");
   await evaluate("document.querySelector('#signout').click()");
   await waitFor(()=>evaluate("document.querySelector('#signin')?.hidden === false"));

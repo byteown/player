@@ -1,0 +1,87 @@
+"use strict";
+
+const youtube = (() => {
+  const origin = "https://com.byteown.player";
+  const holder = $("youtube-frame");
+  let session;
+
+  function send(type, args = {}) {
+    session?.frame.contentWindow?.postMessage({type, ...args}, origin);
+  }
+
+  function close() {
+    if (!session) return;
+    clearTimeout(session.deadline);
+    session.frame.remove();
+    session = null;
+    holder.hidden = true;
+  }
+
+  function fail(code) {
+    const reason = ({
+      2: "Некорректный идентификатор видео YouTube.",
+      5: "Не удалось воспроизвести это видео в WebView2.",
+      100: "Видео удалено или доступ к нему ограничен.",
+      101: "Автор запретил встраивание этого видео.",
+      150: "Автор запретил встраивание этого видео.",
+      153: "YouTube не подтвердил идентификатор приложения.",
+      [-1]: "Не удалось загрузить плеер YouTube. Проверь подключение."
+    })[code] || "Ошибка встроенного плеера YouTube.";
+    close();
+    renderPlayback(null, reason);
+  }
+
+  function open(track, volume) {
+    close();
+    if (!/^[\w-]{11}$/.test(track.track_id)) return fail(2);
+    const frame = document.createElement("iframe");
+    frame.title = "YouTube — " + track.title;
+    frame.setAttribute("sandbox", "allow-scripts allow-same-origin allow-presentation");
+    frame.allow = "autoplay; encrypted-media; fullscreen";
+    frame.src = origin + "/index.html";
+    const snapshot = {source: "youtube", title: track.title, volume,
+      state: "loading", paused: true, seekable: false, finished: false};
+    session = {frame, id: track.track_id, snapshot, deadline: setTimeout(() => fail(-1), 25000)};
+    holder.hidden = false;
+    holder.replaceChildren(frame);
+    renderPlayback(snapshot);
+  }
+
+  window.addEventListener("message", ({source, origin: from, data}) => {
+    if (!session || from !== origin || source !== session.frame.contentWindow || !data) return;
+    const {snapshot, id} = session;
+    if (data.type === "ready") {
+      send("load", {id, volume: snapshot.volume});
+    } else if (data.type === "error" && Number.isInteger(data.code)) {
+      fail(data.code);
+    } else if (data.type === "blocked") {
+      clearTimeout(session.deadline);
+      snapshot.message = "Нажми кнопку воспроизведения в плеере YouTube.";
+      renderPlayback(snapshot);
+    } else if (data.type === "state" && [-1, 0, 1, 2, 3, 5].includes(data.state)) {
+      clearTimeout(session.deadline);
+      const valid = n => Number.isFinite(n) && n >= 0;
+      snapshot.state = ({0:"finished", 1:"playing", 2:"paused", 3:"buffering"})[data.state] || "loading";
+      snapshot.finished = data.state === 0;
+      snapshot.paused = data.state !== 1;
+      if (data.state === 1) {
+        snapshot.message = "";
+        if (document.hidden || document.querySelector("dialog[open]")) send("pause");
+      }
+      if (valid(data.position)) snapshot.position = data.position;
+      if (valid(data.duration)) snapshot.duration = data.duration;
+      snapshot.seekable = snapshot.duration > 0;
+      if (valid(data.volume) && data.volume <= 1) snapshot.volume = data.volume;
+      renderPlayback(snapshot);
+    }
+  });
+
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) send("pause");
+  });
+  const dialogs = new MutationObserver(() => {
+    if (document.querySelector("dialog[open]")) send("pause");
+  });
+  document.querySelectorAll("dialog").forEach(d => dialogs.observe(d, {attributeFilter:["open"]}));
+  return {open, close, send, get active() { return Boolean(session); }};
+})();
