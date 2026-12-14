@@ -103,7 +103,26 @@ try {
     return value.result.value;
   }
   await waitFor(()=>evaluate("document.querySelector('#signin')?.hidden === false"));
+  const click = selector => evaluate("document.querySelector("+JSON.stringify(selector)+").click()");
+  async function restartClient() {
+    ws.close();
+    const stopped=once(gui,"exit");
+    gui.kill();
+    await stopped;
+    await waitFor(async ()=>fetch("http://127.0.0.1:"+inspect+"/json/list").then(()=>false,()=>true));
+    await launch();
+  }
   await capture("signin");
+  if (process.argv.includes("--register")) {
+    await click("#toggle-auth");
+    await evaluate("(()=>{const f=signinForm.elements;f.login.value='new-listener';f.confirmation.value=f.password.value="+JSON.stringify(account.password)+";signinForm.requestSubmit()})()");
+    await waitFor(()=>evaluate("!busy && queueOwner?.ready && !guestMode && library?.tracks.length===0"));
+    assert.equal(await evaluate("queueOwner.login"),"new-listener");
+    await click("#open-settings");
+    await click("#signout");
+    await waitFor(()=>evaluate("!busy && !document.querySelector('#signin').hidden"));
+    console.log("New account registered via WebView2");
+  }
   if (process.argv.includes("--screens")) {
     await evaluate("document.querySelector('#toggle-auth').click()");
     await capture("register");
@@ -119,7 +138,6 @@ try {
   assert.match(await evaluate("document.querySelector('#tracks tr').textContent"),/Nightfall · 3:02/);
   await evaluate("(()=>{ const sel=document.querySelector('#tracks select');sel.selectedIndex=1;sel.dispatchEvent(new Event('change'));return true; })()");
   assert.match(await evaluate("document.querySelector('#tracks .like-origin').textContent"),/Яндекс/);
-  const click = selector => evaluate("document.querySelector("+JSON.stringify(selector)+").click()");
   await click("#tracks .like");
   await waitFor(()=>evaluate("!busy && library.tracks.length===1"));
   await click("#filter-own");
@@ -158,10 +176,25 @@ try {
     assert.equal(await evaluate("document.querySelector('#sync-state').hasAttribute('data-offline')"),true);
     assert.equal(await evaluate("document.querySelectorAll('#tracks .song').length"),2);
     await capture("offline");
+    if (process.argv.includes("--restart")) {
+      await click("#tracks .like");
+      await waitFor(()=>evaluate("!busy && library.pending===1 && library.tracks.length===1"));
+      await restartClient();
+      await waitFor(()=>evaluate("!busy && library?.offline && library.pending===1 && queueOwner?.ready"));
+      assert.equal(await evaluate("library.tracks.length"),1);
+    }
     backend = startServer();
     await waitFor(async () => (await fetch(origin+"/health")).status===204);
     await evaluate("refresh(true)");
     assert.equal(await evaluate("document.querySelector('#sync-state').hasAttribute('data-offline')"),false);
+    if (process.argv.includes("--restart")) {
+      const confirmed=await (await fetch(origin+"/v2/likes",{headers:{authorization:"Bearer "+token}})).json();
+      assert.equal(confirmed.entries.filter(row=>row.own).length,1);
+      assert.equal(await evaluate("library.pending"),0);
+      await click("#tracks .like");
+      await waitFor(()=>evaluate("!busy && library.pending===0 && library.tracks.length===0"));
+      console.log("Offline like restored after restart and confirmed by server");
+    }
     console.log("Offline cache and recovery verified");
   }
   if (process.argv.includes("--layout")) {
@@ -218,12 +251,8 @@ try {
   assert.equal(await evaluate("queue.current"),null);
   assert.equal(await evaluate("queue.order[0].sources[0].title"),"Amber");
   if (process.argv.includes("--restart")) {
-    ws.close();
-    const stopped=once(gui,"exit");
-    gui.kill();
-    await stopped;
-    await waitFor(async ()=>fetch("http://127.0.0.1:"+inspect+"/json/list").then(()=>false,()=>true));
-    await launch();
+    await restartClient();
+    await cdp("Emulation.setDeviceMetricsOverride",{width:375,height:720,deviceScaleFactor:1,mobile:false});
     await waitFor(()=>evaluate("!busy && !guestMode && !document.querySelector('#workspace').hidden && queueOwner?.ready && queue.order.length===1"));
     assert.equal(await evaluate("queue.order[0].sources[0].title"),"Amber");
     console.log("Session and queue restored after process restart");
@@ -239,6 +268,7 @@ try {
     assert.equal(await evaluate("flow"),null);
     console.log("Independent queue and empty flow verified");
   }
+  let playFixture;
   if (process.argv.includes("--mixed") || process.argv.includes("--soak") || process.argv.includes("--wav")) {
     // Pretend the native file chooser registered a silent PCM fixture.
     // These paths only exist inside this run's isolated temporary directory.
@@ -258,12 +288,13 @@ try {
       db.prepare("INSERT INTO queue_files(scope,id,path) VALUES(?,?,?)").run(origin+"/\n"+account.login,id,file);
     } finally { db.close(); }
     const audio = {service:"local",track_id:id,title:"silence.wav"};
-    if (process.argv.includes("--wav")) {
+    playFixture=async()=>{
       await evaluate("(()=>{queue.clear();queue.add(["+JSON.stringify(audio)+"]);startEntry(queue.order[0]);return true;})()");
       await waitFor(()=>evaluate("localPlayback?.source==='local' && localPlayback.state==='playing' && localPlayback.position>0"));
       await waitFor(()=>evaluate("localPlayback?.state==='finished'"));
       console.log("Local WAV playback verified");
-    }
+    };
+    if (process.argv.includes("--wav")) await playFixture();
     if (process.argv.includes("--soak")) {
       const {measurePlayback}=await import("./measure-playback.mjs");
       await measurePlayback(gui.pid,evaluate,audio);
@@ -336,6 +367,20 @@ try {
     assert.equal(await evaluate("library.tracks.length"),0);
     assert.equal(await evaluate("queue.order.length"),0);
     console.log("Guest library and queue isolated");
+    if (process.argv.includes("--wav")) {
+      const {DatabaseSync}=await import("node:sqlite");
+      const db=new DatabaseSync(path.join(dir,"guest.playback.sqlite3"));
+      try {
+        db.prepare("INSERT INTO queue_files(scope,id,path) VALUES(?,?,?)").run("guest","a".repeat(32),path.join(dir,"silence.wav"));
+      } finally { db.close(); }
+      await playFixture();
+      await evaluate("flushQueue()");
+      await restartClient();
+      await waitFor(()=>evaluate("!busy && guestMode && queueOwner?.ready"));
+      assert.equal(await evaluate("queue.order[0].sources[0].title"),"silence.wav");
+      assert.equal(await evaluate("!!localPlayback?.title"),false);
+      console.log("Guest queue restored without autoplay");
+    }
   }
 } finally {
   ws?.close();
