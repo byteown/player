@@ -13,8 +13,8 @@ mod tests;
 use serde::{Deserialize, Serialize};
 use url::{Host, Url};
 
-use player_library::v1::Update;
 pub use player_library::v1::{Change, Service, Snapshot as Library, Track};
+use player_library::{Settings, Sort, sync, v1::Update};
 
 #[derive(Deserialize)]
 struct Session {
@@ -57,6 +57,7 @@ pub struct RestoredSession {
 pub struct LibraryView {
     #[serde(flatten)]
     pub snapshot: Library,
+    pub settings: Settings,
     pub pending: usize,
     pub offline: bool,
 }
@@ -65,6 +66,7 @@ impl From<Library> for LibraryView {
     fn from(snapshot: Library) -> Self {
         Self {
             snapshot,
+            settings: Settings::default(),
             pending: 0,
             offline: false,
         }
@@ -184,9 +186,9 @@ impl Client {
         if !session.is_valid() || session.expired() {
             return Err(ClientError::Unexpected);
         }
-        let library = self.read_library(&session.token)?;
         let view = if let Some(outbox) = &self.outbox {
             let scope = self.scope(&session);
+            let library = self.read_sync_snapshot(&session.token)?;
             outbox
                 .save_snapshot(&scope, &library)
                 .map_err(cache_error)?;
@@ -195,12 +197,13 @@ impl Client {
                 .map_err(cache_error)?
                 .ok_or(ClientError::AccountStorage)?;
             LibraryView {
-                snapshot,
+                snapshot: snapshot.library,
+                settings: snapshot.settings,
                 pending,
                 offline: false,
             }
         } else {
-            library.into()
+            self.read_library(&session.token)?.into()
         };
         let mut encoded = serde_json::to_vec(&session).map_err(|_| ClientError::Unexpected)?;
         self.vault
@@ -305,7 +308,7 @@ impl Client {
         if let Some(outbox) = &self.outbox {
             let scope = self.scope(session);
             outbox
-                .queue(&scope, &update.changes[0])
+                .queue(&scope, &sync::Change::Likes(update.changes[0].clone()))
                 .map_err(cache_error)?;
             let library = self.sync(session, false)?;
             return Ok(Changed {
@@ -334,6 +337,23 @@ impl Client {
 
     fn read_library(&self, token: &str) -> Result<Library, ClientError> {
         self.read_snapshot("v1/likes", token)
+    }
+
+    fn read_sync_snapshot(&self, token: &str) -> Result<sync::Snapshot, ClientError> {
+        self.read_snapshot("v2/sync", token)
+    }
+
+    pub fn sort(&self, sort: Sort) -> Result<LibraryView, ClientError> {
+        let current = self.session.lock().map_err(|_| ClientError::Unexpected)?;
+        let session = current.as_ref().ok_or(ClientError::SignedOut)?;
+        let outbox = self.outbox.as_ref().ok_or(ClientError::AccountStorage)?;
+        outbox
+            .queue(
+                &self.scope(session),
+                &sync::Change::Sort(sync::SortChange { sort }),
+            )
+            .map_err(cache_error)?;
+        self.sync(session, false)
     }
 
     fn sync(&self, session: &SavedSession, force: bool) -> Result<LibraryView, ClientError> {
@@ -376,7 +396,8 @@ impl Client {
             .map_err(cache_error)?
             .ok_or(ClientError::Unavailable)?;
         Ok(LibraryView {
-            snapshot,
+            snapshot: snapshot.library,
+            settings: snapshot.settings,
             pending,
             offline,
         })
@@ -388,19 +409,19 @@ impl Client {
         outbox: &Outbox,
         scope: &str,
     ) -> Result<(), ClientError> {
-        let mut snapshot = self.read_library(&session.token)?;
+        let mut snapshot = self.read_sync_snapshot(&session.token)?;
         outbox
             .save_snapshot(scope, &snapshot)
             .map_err(cache_error)?;
         for _ in 0..8 {
             let Some(pending) = outbox
-                .freeze_head(scope, snapshot.revision)
+                .freeze_head(scope, snapshot.library.revision)
                 .map_err(cache_error)?
             else {
                 break;
             };
             let conflict = self.submit(session, &pending)?;
-            snapshot = self.read_library(&session.token)?;
+            snapshot = self.read_sync_snapshot(&session.token)?;
             if conflict {
                 // After a proven 409, reapply this explicit local action on the
                 // current snapshot. Never rebase just because a response was lost.

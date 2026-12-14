@@ -1,9 +1,12 @@
 use std::{path::PathBuf, sync::Mutex, time::Duration};
 
-use player_library::sqlite::{read_entry, read_json};
+use player_library::{
+    Settings, Sort,
+    sqlite::{read_entry, read_json},
+};
 use rusqlite::{Connection, TransactionBehavior, params};
 
-use crate::client::{Change, Changed, ClientError, Library, Service, Track};
+use crate::client::{Change, Changed, ClientError, Library, LibraryView, Service, Track};
 
 pub struct Guest {
     path: PathBuf,
@@ -28,7 +31,7 @@ impl Guest {
         })
     }
 
-    pub fn enter(&self, confirmed: bool) -> Result<Library, ClientError> {
+    pub fn enter(&self, confirmed: bool) -> Result<LibraryView, ClientError> {
         self.with_db(|db| {
             let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
             let acknowledged: bool = tx.query_row(
@@ -43,7 +46,7 @@ impl Guest {
                 "UPDATE guest_settings SET active = 1, acknowledged = 1 WHERE id = 1 AND active = 0",
                 [],
             )?;
-            let library = read_library(&tx)?;
+            let library = read_view(&tx)?;
             tx.commit()?;
             Ok(library)
         })
@@ -56,10 +59,10 @@ impl Guest {
         })
     }
 
-    pub fn library(&self) -> Result<Library, ClientError> {
+    pub fn library(&self) -> Result<LibraryView, ClientError> {
         self.with_db(|db| {
             let tx = db.transaction()?;
-            read_library(&tx)
+            read_view(&tx)
         })
     }
 
@@ -74,11 +77,7 @@ impl Guest {
                 )?
                 .query_map([], read_entry)?
                 .collect::<rusqlite::Result<_>>()?;
-            let settings = tx.query_row(
-                "SELECT preferences FROM guest_settings WHERE id = 1",
-                [],
-                |row| read_json(0, &row.get::<_, String>(0)?),
-            )?;
+            let settings = read_preferences(&tx)?;
             Ok(player_library::Library {
                 revision,
                 entries,
@@ -95,7 +94,7 @@ impl Guest {
         self.with_db(|db| {
             let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
             if revision(&tx)? != base_revision {
-                return Ok(Changed { library: read_library(&tx)?.into(), conflict: true });
+                return Ok(Changed { library: read_view(&tx)?, conflict: true });
             }
             let changed = match change {
                 Change::Like { track } => tx.execute(
@@ -114,9 +113,27 @@ impl Guest {
             if changed != 0 {
                 tx.execute("UPDATE guest_settings SET revision = revision + 1 WHERE id = 1", [])?;
             }
-            let library = read_library(&tx)?;
+            let library = read_view(&tx)?;
             tx.commit()?;
-            Ok(Changed { library: library.into(), conflict: false })
+            Ok(Changed { library, conflict: false })
+        })
+    }
+
+    pub fn sort(&self, sort: Sort) -> Result<LibraryView, ClientError> {
+        self.with_db(|db| {
+            let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let mut settings = read_preferences(&tx)?;
+            if settings.sort != sort {
+                settings.sort = sort;
+                let value = serde_json::to_string(&settings).map_err(|_| ClientError::Unexpected)?;
+                tx.execute(
+                    "UPDATE guest_settings SET revision = revision + 1, preferences = ?1 WHERE id = 1",
+                    [value],
+                )?;
+            }
+            let view = read_view(&tx)?;
+            tx.commit()?;
+            Ok(view)
         })
     }
 
@@ -163,6 +180,20 @@ fn revision(db: &Connection) -> Result<i64, rusqlite::Error> {
         [],
         |row| row.get(0),
     )
+}
+
+fn read_preferences(db: &Connection) -> rusqlite::Result<Settings> {
+    db.query_row(
+        "SELECT preferences FROM guest_settings WHERE id = 1",
+        [],
+        |row| read_json(0, &row.get::<_, String>(0)?),
+    )
+}
+
+fn read_view(db: &Connection) -> Result<LibraryView, ClientError> {
+    let mut view = LibraryView::from(read_library(db)?);
+    view.settings = read_preferences(db)?;
+    Ok(view)
 }
 
 fn read_library(db: &Connection) -> Result<Library, ClientError> {
@@ -217,7 +248,7 @@ mod tests {
             let library = guest.music_library().unwrap();
             assert!(library.is_valid());
             assert_eq!(library.revision, 5);
-            assert_eq!(old.tracks.len(), 2);
+            assert_eq!(old.snapshot.tracks.len(), 2);
             assert_eq!(
                 library
                     .entries
@@ -228,6 +259,12 @@ mod tests {
             );
             assert!(library.entries.iter().all(|e| e.own && !e.imported));
         }
+        let changed = Guest::new(path.clone()).sort(Sort::Title).unwrap();
+        assert_eq!(changed.snapshot.revision, 6);
+        assert_eq!(
+            Guest::new(path.clone()).library().unwrap().settings.sort,
+            Sort::Title
+        );
         std::fs::remove_file(path).unwrap();
     }
 
@@ -249,7 +286,7 @@ mod tests {
                 Err(ClientError::GuestNoticeRequired)
             ));
             assert!(!guest.active().unwrap());
-            assert_eq!(guest.enter(true).unwrap().revision, 0);
+            assert_eq!(guest.enter(true).unwrap().snapshot.revision, 0);
 
             let saved = guest
                 .change(
@@ -270,13 +307,16 @@ mod tests {
         {
             let guest = Guest::new(path.clone());
             assert!(guest.active().unwrap());
-            assert_eq!(guest.enter(false).unwrap().tracks.len(), 1);
+            assert_eq!(guest.enter(false).unwrap().snapshot.tracks.len(), 1);
             guest.leave().unwrap();
         }
         {
             let guest = Guest::new(path.clone());
             assert!(!guest.active().unwrap());
-            assert_eq!(guest.enter(false).unwrap().tracks[0].title, "Guest track");
+            assert_eq!(
+                guest.enter(false).unwrap().snapshot.tracks[0].title,
+                "Guest track"
+            );
             let stale = guest
                 .change(
                     0,

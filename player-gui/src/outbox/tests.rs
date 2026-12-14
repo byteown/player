@@ -19,8 +19,11 @@ fn isolated_intents_survive_reopen_and_rebase_only_after_conflict() {
     let mine = "https://example.test/\nlistener";
     let other = "https://example.test/\nother";
     let old = Snapshot {
-        revision: 1,
-        tracks: vec![],
+        library: v1::Snapshot {
+            revision: 1,
+            tracks: vec![],
+        },
+        settings: Default::default(),
     };
     for scope in [mine, other] {
         cache.save_snapshot(scope, &old).unwrap();
@@ -28,14 +31,14 @@ fn isolated_intents_survive_reopen_and_rebase_only_after_conflict() {
     cache
         .queue(
             mine,
-            &Change::Like {
+            &Change::Likes(v1::Change::Like {
                 track: Track {
                     service: Service::YouTube,
                     track_id: "video".into(),
                     title: "Song".into(),
                     artist: "".into(),
                 },
-            },
+            }),
         )
         .unwrap();
     let first = cache.freeze_head(mine, 1).unwrap().unwrap();
@@ -50,11 +53,26 @@ fn isolated_intents_survive_reopen_and_rebase_only_after_conflict() {
     let next = cache.freeze_head(mine, 3).unwrap().unwrap();
     assert_ne!(retry.key, next.key);
     assert_eq!(next.update.base_revision, 3);
-    let latest = Snapshot {
-        revision: 4,
-        tracks: cache.project(mine).unwrap().unwrap().0.tracks,
-    };
+    let mut latest = cache.project(mine).unwrap().unwrap().0;
+    latest.library.revision = 4;
     cache.acknowledge(mine, &next.key, &latest).unwrap();
     cache.save_snapshot(mine, &old).unwrap();
     assert_eq!(cache.project(mine).unwrap().unwrap(), (latest, 0));
+    cache
+        .queue(
+            mine,
+            &Change::Sort(player_library::sync::SortChange {
+                sort: player_library::Sort::Artist,
+            }),
+        )
+        .unwrap();
+    drop(cache);
+    let cache = Outbox::new(path.0.clone());
+    let (projected, pending) = cache.project(mine).unwrap().unwrap();
+    assert_eq!(projected.settings.sort, player_library::Sort::Artist);
+    assert_eq!(pending, 1);
+    assert_ne!(
+        cache.project(other).unwrap().unwrap().0.settings.sort,
+        projected.settings.sort
+    );
 }

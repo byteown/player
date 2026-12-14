@@ -4,9 +4,10 @@ use anyhow::{Context, Result};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 
 use player_library::{
-    ConnectionInfo, Library,
+    ConnectionInfo, Library, Settings,
     sqlite::{read_entry, read_json},
-    v1::{Change, Service, Snapshot, Track, Update},
+    sync,
+    v1::{Change, Service, Snapshot, Track},
 };
 
 const SESSION_LIFETIME_SECONDS: i64 = 30 * 24 * 60 * 60;
@@ -87,24 +88,18 @@ impl Store {
         let Some((account_id, revision)) = session_account(&transaction, digest)? else {
             return Ok(None);
         };
-        let mut statement = transaction.prepare(
-            "SELECT service, track_id, title, artist FROM likes
-             WHERE account_id = ?1 AND own = 1 AND service <> 'local' ORDER BY rowid",
-        )?;
-        let mut rows = statement.query([account_id])?;
-        let mut tracks = Vec::new();
+        Ok(Some(own_snapshot(&transaction, account_id, revision)?))
+    }
 
-        while let Some(row) = rows.next()? {
-            let service: String = row.get(0)?;
-            tracks.push(Track {
-                service: Service::parse(&service).context("Invalid stored music service")?,
-                track_id: row.get(1)?,
-                title: row.get(2)?,
-                artist: row.get(3)?,
-            });
-        }
-
-        Ok(Some(Snapshot { revision, tracks }))
+    pub fn sync_snapshot(&mut self, digest: &[u8]) -> Result<Option<sync::Snapshot>> {
+        let tx = self.0.transaction()?;
+        let Some((account_id, revision)) = session_account(&tx, digest)? else {
+            return Ok(None);
+        };
+        Ok(Some(sync::Snapshot {
+            library: own_snapshot(&tx, account_id, revision)?,
+            settings: read_settings(&tx, account_id)?,
+        }))
     }
 
     pub fn library(&mut self, digest: &[u8]) -> Result<Option<Library>> {
@@ -134,14 +129,7 @@ impl Store {
                 })
             })?
             .collect::<rusqlite::Result<_>>()?;
-        let settings = tx
-            .query_row(
-                "SELECT value FROM library_settings WHERE account_id = ?1",
-                [account_id],
-                |row| read_json(0, &row.get::<_, String>(0)?),
-            )
-            .optional()?
-            .unwrap_or_default();
+        let settings = read_settings(&tx, account_id)?;
         Ok(Some(Library {
             revision,
             entries,
@@ -150,10 +138,20 @@ impl Store {
         }))
     }
 
+    #[cfg(test)]
     pub fn update(
         &mut self,
         digest: &[u8],
-        update: Update,
+        update: player_library::v1::Update,
+        receipt: Option<(&str, &[u8])>,
+    ) -> Result<Updated> {
+        self.sync_update(digest, update.into(), receipt)
+    }
+
+    pub fn sync_update(
+        &mut self,
+        digest: &[u8],
+        update: sync::Update,
         receipt: Option<(&str, &[u8])>,
     ) -> Result<Updated> {
         let transaction = self
@@ -182,7 +180,7 @@ impl Store {
         let mut changed = 0;
         for change in update.changes {
             changed += match change {
-                Change::Like { track } => transaction.execute(
+                sync::Change::Likes(Change::Like { track }) => transaction.execute(
                     "INSERT INTO likes (account_id, service, track_id, title, artist)
                      VALUES (?1, ?2, ?3, ?4, ?5)
                      ON CONFLICT(account_id, service, track_id)
@@ -200,7 +198,7 @@ impl Store {
                         track.artist
                     ],
                 )?,
-                Change::Unlike { service, track_id } => {
+                sync::Change::Likes(Change::Unlike { service, track_id }) => {
                     let key = params![account_id, service.as_str(), track_id];
                     transaction.execute(
                         "DELETE FROM likes WHERE account_id = ?1 AND service = ?2 AND track_id = ?3
@@ -209,6 +207,19 @@ impl Store {
                         "UPDATE likes SET own = 0 WHERE account_id = ?1 AND service = ?2 AND track_id = ?3
                          AND own = 1 AND imported = 1", key,
                     )?
+                }
+                sync::Change::Sort(change) => {
+                    let mut settings = read_settings(&transaction, account_id)?;
+                    if settings.sort != change.sort {
+                        settings.sort = change.sort;
+                        transaction.execute(
+                            "INSERT INTO library_settings (account_id,value) VALUES (?1,?2)
+                             ON CONFLICT(account_id) DO UPDATE SET value = excluded.value",
+                            params![account_id, serde_json::to_string(&settings)?],
+                        )?
+                    } else {
+                        0
+                    }
                 }
             };
         }
@@ -230,6 +241,38 @@ impl Store {
         transaction.commit()?;
         Ok(Updated::Applied(applied_revision))
     }
+}
+
+fn own_snapshot(transaction: &Connection, account_id: i64, revision: i64) -> Result<Snapshot> {
+    let mut statement = transaction.prepare(
+        "SELECT service, track_id, title, artist FROM likes
+             WHERE account_id = ?1 AND own = 1 AND service <> 'local' ORDER BY rowid",
+    )?;
+    let mut rows = statement.query([account_id])?;
+    let mut tracks = Vec::new();
+
+    while let Some(row) = rows.next()? {
+        let service: String = row.get(0)?;
+        tracks.push(Track {
+            service: Service::parse(&service).context("Invalid stored music service")?,
+            track_id: row.get(1)?,
+            title: row.get(2)?,
+            artist: row.get(3)?,
+        });
+    }
+
+    Ok(Snapshot { revision, tracks })
+}
+
+fn read_settings(db: &Connection, account_id: i64) -> rusqlite::Result<Settings> {
+    Ok(db
+        .query_row(
+            "SELECT value FROM library_settings WHERE account_id = ?1",
+            [account_id],
+            |row| read_json(0, &row.get::<_, String>(0)?),
+        )
+        .optional()?
+        .unwrap_or_default())
 }
 
 #[cfg(test)]

@@ -26,6 +26,8 @@ const errors = {
   unexpected: "Не удалось выполнить запрос. Попробуй ещё раз.",
 };
 const numberFormat = new Intl.NumberFormat("ru");
+const trackCompare = new Intl.Collator("ru", { numeric: true, sensitivity: "base" });
+const sortControl = $("library-sort");
 const pluralRules = new Intl.PluralRules("ru");
 const trackWords = { one: "трек", few: "трека", many: "треков", other: "треков" };
 const pageSize = 100;
@@ -114,8 +116,10 @@ function showLibrary(login, newLibrary, local = false) {
 }
 
 function setLibrary(newLibrary, changed = false) {
-  if (changed || library?.revision !== newLibrary.revision || library?.pending !== newLibrary.pending) {
+  if (changed || library?.revision !== newLibrary.revision || library?.pending !== newLibrary.pending
+      || library?.settings?.sort !== newLibrary.settings?.sort) {
     library = newLibrary;
+    sortControl.value = newLibrary.settings?.sort ?? "newest";
     render();
   }
   if (guestMode) status("На этом устройстве");
@@ -131,6 +135,17 @@ function render() {
     (service === "all" || track.service === service)
     && [track.title, track.artist].some((value) => value.toLocaleLowerCase("ru").includes(query))
   ));
+  switch (library.settings?.sort ?? "newest") {
+    case "newest":
+      filtered.reverse();
+      break;
+    case "title":
+      filtered.sort((a, b) => trackCompare.compare(a.title, b.title));
+      break;
+    case "artist":
+      filtered.sort((a, b) => trackCompare.compare(a.artist, b.artist) || trackCompare.compare(a.title, b.title));
+      break;
+  }
   const count = tracks.length;
   $("track-count").textContent = `${numberFormat.format(count)} ${trackWords[pluralRules.select(count)]}`;
   $("results").hidden = filtered.length === 0;
@@ -366,6 +381,25 @@ $("signout").addEventListener("click", async () => {
 });
 
 $("refresh").addEventListener("click", () => refresh(true));
+sortControl.addEventListener("change", async () => {
+  if (!library || busy) {
+    sortControl.value = library?.settings?.sort ?? "newest";
+    return;
+  }
+  busy = true;
+  sortControl.disabled = true;
+  try {
+    const updated = await invoke("set_library_sort", { sort: sortControl.value, local: guestMode });
+    visibleLimit = pageSize;
+    setLibrary(updated, true);
+  } catch (error) {
+    sortControl.value = library?.settings?.sort ?? "newest";
+    actionError(error, "library-message");
+  } finally {
+    busy = false;
+    sortControl.disabled = false;
+  }
+});
 $("search").addEventListener("input", () => {
   visibleLimit = pageSize;
   render();

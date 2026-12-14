@@ -217,6 +217,16 @@ main { min-width: 0; }
 .filters { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 18px; margin: 25px 0 17px; }
 .search { position: relative; flex: 1 1 180px; }
 .search input { padding-left: 35px; }
+.library-sort select {
+  max-width: 100%;
+  min-height: 42px;
+  padding: 8px 10px;
+  border: 1px solid #3b4b50;
+  border-radius: 8px;
+  color: inherit;
+  background: #11191c;
+  font: inherit;
+}
 .search-icon {
   position: absolute;
   top: 13px;

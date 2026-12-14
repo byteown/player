@@ -377,6 +377,84 @@ async fn replays_committed_changes_after_lost_reply_and_reopen() {
     assert_eq!(library(&app, &other).await["revision"], 1);
 }
 
+#[tokio::test]
+async fn sorting_syncs_to_the_same_account_without_affecting_other_accounts() {
+    let file = TestDatabase(env::temp_dir().join(format!(
+        "player-settings-{}.sqlite3",
+        auth::new_token().unwrap()
+    )));
+    let mut store = Store::open(&file.0).unwrap();
+    let desktop = "c".repeat(64);
+    let phone = "d".repeat(64);
+    let other = "e".repeat(64);
+    store.create_account("listener", "test-hash").unwrap();
+    store.create_account("other", "test-hash").unwrap();
+    for (id, token) in [(1, &desktop), (1, &phone), (2, &other)] {
+        store
+            .create_session(id, &auth::token_digest(token).unwrap())
+            .unwrap();
+    }
+    drop(store);
+    let app = file.router();
+    let payload = json!({"base_revision":0,"changes":[{"sort":"title"}]});
+    assert_eq!(
+        request(
+            &app,
+            Method::POST,
+            "/v1/likes/changes",
+            Some(&desktop),
+            Some(payload.clone())
+        )
+        .await
+        .0,
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+    assert_eq!(
+        request(
+            &app,
+            Method::POST,
+            "/v2/likes/changes",
+            Some(&desktop),
+            Some(payload)
+        )
+        .await,
+        (StatusCode::OK, json!({"revision":1}))
+    );
+    drop(app);
+    let app = file.router();
+    let (status, synced) = request(&app, Method::GET, "/v2/sync", Some(&phone), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(synced["settings"]["sort"], "title");
+    assert_eq!(synced["revision"], 1);
+    let (_, private) = request(&app, Method::GET, "/v2/sync", Some(&other), None).await;
+    assert_eq!(private["settings"]["sort"], "newest");
+    let invalid = json!({"base_revision":1,"changes":[{"sort":"unexpected"}]});
+    assert_eq!(
+        request(
+            &app,
+            Method::POST,
+            "/v2/likes/changes",
+            Some(&phone),
+            Some(invalid)
+        )
+        .await
+        .0,
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+    let unchanged = json!({"base_revision":1,"changes":[{"sort":"title"}]});
+    assert_eq!(
+        request(
+            &app,
+            Method::POST,
+            "/v2/likes/changes",
+            Some(&phone),
+            Some(unchanged)
+        )
+        .await,
+        (StatusCode::OK, json!({"revision":1}))
+    );
+}
+
 impl TestDatabase {
     fn router(&self) -> Router {
         routes(Arc::new(App {

@@ -1,6 +1,9 @@
 use std::{path::PathBuf, time::Duration};
 
-use player_library::v1::{Change, Snapshot, Update};
+use player_library::{
+    sync::{Change, Snapshot, Update},
+    v1,
+};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 
 #[cfg(test)]
@@ -58,7 +61,7 @@ impl Outbox {
             "INSERT INTO snapshots(scope, revision, data) VALUES (?1, ?2, ?3)
              ON CONFLICT(scope) DO UPDATE SET revision = excluded.revision, data = excluded.data
              WHERE snapshots.revision <= excluded.revision",
-            params![scope, snapshot.revision, data],
+            params![scope, snapshot.library.revision, data],
         )?;
         Ok(())
     }
@@ -118,7 +121,7 @@ impl Outbox {
             "INSERT INTO snapshots(scope, revision, data) VALUES (?1, ?2, ?3)
              ON CONFLICT(scope) DO UPDATE SET revision = excluded.revision, data = excluded.data
              WHERE snapshots.revision <= excluded.revision",
-            params![scope, snapshot.revision, data],
+            params![scope, snapshot.library.revision, data],
         )?;
         tx.execute(
             "DELETE FROM pending WHERE scope = ?1 AND key = ?2",
@@ -161,19 +164,22 @@ fn json<T: serde::Serialize>(value: &T) -> rusqlite::Result<String> {
 
 fn apply(snapshot: &mut Snapshot, change: Change) {
     match change {
-        Change::Like { track } => {
+        Change::Likes(v1::Change::Like { track }) => {
             if let Some(existing) = snapshot
+                .library
                 .tracks
                 .iter_mut()
                 .find(|t| t.service == track.service && t.track_id == track.track_id)
             {
                 *existing = track;
             } else {
-                snapshot.tracks.push(track);
+                snapshot.library.tracks.push(track);
             }
         }
-        Change::Unlike { service, track_id } => {
+        Change::Sort(change) => snapshot.settings.sort = change.sort,
+        Change::Likes(v1::Change::Unlike { service, track_id }) => {
             snapshot
+                .library
                 .tracks
                 .retain(|t| t.service != service || t.track_id != track_id);
         }

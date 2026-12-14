@@ -76,6 +76,15 @@
             <span class="search-icon" aria-hidden="true"></span>
             <input id="search" type="search" placeholder="Поиск по трекам" aria-label="Поиск по трекам">
           </label>
+          <label class="library-sort">
+            <span class="visually-hidden">Порядок треков</span>
+            <select id="library-sort">
+              <option value="newest">Сначала новые</option>
+              <option value="oldest">Сначала старые</option>
+              <option value="title">По названию</option>
+              <option value="artist">По исполнителю</option>
+            </select>
+          </label>
           <div id="providers" class="providers" aria-label="Фильтр по сервису">
             <button type="button" class="filter" data-service="all" aria-pressed="true">Все</button>
             <button type="button" class="filter" data-service="spotify" aria-pressed="false">Spotify</button>

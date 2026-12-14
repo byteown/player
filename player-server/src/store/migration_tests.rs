@@ -1,6 +1,6 @@
 use super::*;
 use crate::{auth, tests::TestDatabase};
-use player_library::SourceId;
+use player_library::{SourceId, v1::Update};
 
 #[test]
 fn legacy_sessions_and_likes_survive_migration_and_reopen() {

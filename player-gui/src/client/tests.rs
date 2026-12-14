@@ -28,14 +28,14 @@ fn persists_offline_edits_and_reuses_the_frozen_request_after_lost_reply() {
     let (url, server) = serve(
         vec![
             ("POST /v1/session", 200, session),
-            ("GET /v1/likes", 200, initial.into()),
-            ("GET /v1/likes", 503, String::new()),
-            ("GET /v1/likes", 503, String::new()),
-            ("GET /v1/likes", 200, concurrent.into()),
+            ("GET /v2/sync", 200, initial.into()),
+            ("GET /v2/sync", 503, String::new()),
+            ("GET /v2/sync", 503, String::new()),
+            ("GET /v2/sync", 200, concurrent.into()),
             ("POST /v2/likes/changes", 503, String::new()),
-            ("GET /v1/likes", 200, applied.into()),
+            ("GET /v2/sync", 200, applied.into()),
             ("POST /v2/likes/changes", 200, r#"{"revision":10}"#.into()),
-            ("GET /v1/likes", 200, latest.into()),
+            ("GET /v2/sync", 200, latest.into()),
         ],
         token,
     );

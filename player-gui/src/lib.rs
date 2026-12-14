@@ -11,7 +11,7 @@ use tauri::{AppHandle, Manager, State};
 use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_opener::OpenerExt;
 
-use crate::client::{Change, Changed, Client, ClientError, Library, LibraryView, Service};
+use crate::client::{Change, Changed, Client, ClientError, LibraryView, Service};
 use crate::guest::Guest;
 
 #[tauri::command]
@@ -90,7 +90,7 @@ async fn guest_active(guest: State<'_, Arc<Guest>>) -> Result<bool, ClientError>
 async fn enter_guest(
     guest: State<'_, Arc<Guest>>,
     confirmed: bool,
-) -> Result<Library, ClientError> {
+) -> Result<LibraryView, ClientError> {
     request(guest, move |guest| guest.enter(confirmed)).await
 }
 
@@ -107,9 +107,23 @@ async fn library(
     force: Option<bool>,
 ) -> Result<LibraryView, ClientError> {
     if local {
-        request(guest, |guest| guest.library().map(Into::into)).await
+        request(guest, Guest::library).await
     } else {
         request(client, move |client| client.library(force.unwrap_or(false))).await
+    }
+}
+
+#[tauri::command]
+async fn set_library_sort(
+    client: State<'_, Arc<Client>>,
+    guest: State<'_, Arc<Guest>>,
+    local: bool,
+    sort: player_library::Sort,
+) -> Result<LibraryView, ClientError> {
+    if local {
+        request(guest, move |guest| guest.sort(sort)).await
+    } else {
+        request(client, move |client| client.sort(sort)).await
     }
 }
 
@@ -229,6 +243,7 @@ pub fn run() {
             leave_guest,
             library,
             music_library,
+            set_library_sort,
             add_track,
             remove_track,
             open_track,

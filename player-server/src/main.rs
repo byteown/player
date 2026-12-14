@@ -28,7 +28,10 @@ use tokio::{
 };
 
 use crate::store::{Store, Updated};
-use player_library::v1::{Snapshot, Update};
+use player_library::{
+    sync,
+    v1::{Snapshot, Update},
+};
 
 struct App {
     store: Mutex<Store>,
@@ -124,9 +127,10 @@ fn routes(app: Arc<App>) -> Router {
         )
         .route("/v1/likes", get(snapshot))
         .route("/v2/likes", get(music_library))
+        .route("/v2/sync", get(sync_snapshot))
         .route(
             "/v2/likes/changes",
-            post(update_likes).layer(DefaultBodyLimit::max(2 * 1024 * 1024)),
+            post(sync_likes).layer(DefaultBodyLimit::max(2 * 1024 * 1024)),
         )
         .route(
             "/v1/likes/changes",
@@ -236,6 +240,33 @@ async fn update_likes(
     headers: HeaderMap,
     Json(update): Json<Update>,
 ) -> Result<Response, ApiError> {
+    apply_update(app, headers, update.into()).await
+}
+
+async fn sync_snapshot(
+    State(app): State<Arc<App>>,
+    headers: HeaderMap,
+) -> Result<Json<sync::Snapshot>, ApiError> {
+    let digest = bearer(&headers)?;
+    app.database(move |store| store.sync_snapshot(&digest))
+        .await?
+        .map(Json)
+        .ok_or(UNAUTHORIZED)
+}
+
+async fn sync_likes(
+    State(app): State<Arc<App>>,
+    headers: HeaderMap,
+    Json(update): Json<sync::Update>,
+) -> Result<Response, ApiError> {
+    apply_update(app, headers, update).await
+}
+
+async fn apply_update(
+    app: Arc<App>,
+    headers: HeaderMap,
+    update: sync::Update,
+) -> Result<Response, ApiError> {
     let digest = bearer(&headers)?;
     if !update.is_valid() {
         return Err((StatusCode::BAD_REQUEST, "Invalid library change batch"));
@@ -259,7 +290,7 @@ async fn update_likes(
         .transpose()?;
     match app
         .database(move |store| {
-            store.update(
+            store.sync_update(
                 &digest,
                 update,
                 receipt
