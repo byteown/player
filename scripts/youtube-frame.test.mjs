@@ -45,6 +45,7 @@ test("only the current frame at the application origin can update playback",()=>
   assert.equal(yt.active,true);
   events.message({source:frame.contentWindow,origin:bridge,data:{type:"error",code:101}});
   assert.equal(yt.active,false);
+  assert.equal(views.at(-1)[0].state,"error");
   assert.match(views.at(-1)[1],/запретил/);
 });
 

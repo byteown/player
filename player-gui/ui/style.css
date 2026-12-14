@@ -400,3 +400,14 @@ th:last-child { width: 96px; }
   .track-details img { width: 28px; height: 28px; }
   .provider { overflow-wrap: anywhere; }
 }
+
+#open-queue { margin-top: 16px; }
+.queue-controls { display: flex; flex-wrap: wrap; gap: 6px; margin-block: 14px; }
+#queue-dialog { width: min(94vw, 600px); }
+#queue-list { margin: 0; padding: 0; }
+#queue-list li { display: grid; grid-template-columns: minmax(0, 1fr) repeat(3, auto); align-items: center; border-top: 1px solid var(--border); }
+#queue-list li[aria-current] { background: #254136; }
+#queue-list button { padding: 8px; min-width: 32px; }
+#queue-list button:first-child { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; text-align: left; }
+.track-actions .enqueue, .track-actions .insert-next { color: var(--accent); font-size: 12px; }
+@media (max-width: 690px) { th:last-child { width: 82px; } }

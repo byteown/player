@@ -9,6 +9,8 @@
   <script src="app.js" defer></script>
   <script src="recordings.js" defer></script>
   <script src="youtube.js" defer></script>
+  <script src="queue-model.js" defer></script>
+  <script src="queue.js" defer></script>
   <script src="playback.js" defer></script>
 </head>
 <body>
@@ -73,6 +75,7 @@
           <button id="show-add" class="primary" type="button"><span aria-hidden="true">+</span> Добавить трек</button>
         </div>
 
+        <button id="open-queue" class="secondary compact" type="button">Очередь · <span id="queue-size">0</span></button>
         <div class="filters">
           <label class="search">
             <span class="search-icon" aria-hidden="true"></span>
@@ -114,6 +117,20 @@
       </section>
     </main>
   </div>
+
+  <dialog id="queue-dialog" aria-labelledby="queue-title">
+    <form method="dialog" class="dialog-header">
+      <h2 id="queue-title">Очередь</h2>
+      <button class="plain" aria-label="Закрыть">×</button>
+    </form>
+    <div class="queue-controls">
+      <button id="queue-shuffle" class="filter" type="button" aria-pressed="false">Вперемешку</button>
+      <button id="queue-repeat" class="filter" type="button">Без повтора</button>
+      <button id="queue-clear" class="plain" type="button">Очистить</button>
+    </div>
+    <p id="queue-empty" class="dialog-copy">Выбери «В очередь» у записи в библиотеке.</p>
+    <ol id="queue-list"></ol>
+  </dialog>
 
   <dialog id="guest-notice" aria-labelledby="guest-title" aria-describedby="guest-description">
     <header class="dialog-header">

@@ -85,6 +85,7 @@ function showSignin(text = "", createAccount = false, fromGuest = false) {
     youtube.close();
     renderPlayback(null);
   }
+  clearQueue();
   clearRows();
   library = null;
   guestMode = false;
@@ -132,6 +133,7 @@ function showLibrary(login, newLibrary, local = false) {
     youtube.close();
     renderPlayback(null);
   }
+  clearQueue();
   clearRows();
   library = null;
   guestMode = local;

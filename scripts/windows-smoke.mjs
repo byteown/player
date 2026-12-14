@@ -115,6 +115,16 @@ try {
   await waitFor(()=>evaluate("!busy && document.querySelectorAll('#tracks .song').length===0"));
   await click('[data-service="all"]');
   assert.equal(await evaluate("document.querySelectorAll('#tracks .song').length"),2);
+  await click("#tracks .enqueue");
+  await click("#tracks tr:nth-child(2) .insert-next");
+  await click("#open-queue");
+  assert.equal(await evaluate("document.querySelectorAll('#queue-list li').length"),2);
+  assert.match(await evaluate("document.querySelector('#queue-list li').textContent"),/Amber/);
+  await click("#queue-list li button:nth-child(3)");
+  assert.match(await evaluate("document.querySelector('#queue-list li').textContent"),/Zenith/);
+  await click("#queue-list li button:last-child");
+  assert.equal(await evaluate("document.querySelectorAll('#queue-list li').length"),1);
+  await evaluate("document.querySelector('#queue-dialog').close()");
   const remote=await (await fetch(origin+"/v2/likes",{headers:{authorization:"Bearer "+token}})).json();
   assert.equal(remote.entries.length,3);
   assert.ok(remote.entries.every(row=>row.imported && !row.own));
@@ -164,7 +174,8 @@ try {
   await evaluate("document.querySelector('#open-settings').click()");
   await evaluate("document.querySelector('#signout').click()");
   await waitFor(()=>evaluate("document.querySelector('#signin')?.hidden === false"));
-  console.log("OK WebView2: sign-in, grouped imports, source selection, likes, hiding, sorting, three provider settings, narrow viewport, sign-out");
+  assert.equal(await evaluate("document.querySelector('#queue-size').textContent"),"0");
+  console.log("OK WebView2: sign-in, grouped imports, source selection, likes, hiding, queue editing, sorting, three provider settings, narrow viewport, sign-out");
 } finally {
   ws?.close();
   gui?.kill();

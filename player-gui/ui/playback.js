@@ -20,6 +20,7 @@ function localText(element, text) {
 
 function renderPlayback(snapshot, error = "") {
   localPlayback = snapshot;
+  queueEvent(snapshot);
   const notice = error || snapshot?.message || "";
   const hasTrack = !!snapshot?.title;
   $("local-player").hidden = !hasTrack && !notice;
@@ -33,8 +34,8 @@ function renderPlayback(snapshot, error = "") {
   localText($("local-status"), service
     ? (waiting ? "Загрузка…" : service)
     : stopped ? (hasTrack ? "Очередь завершена" : "") : "Локальный файл");
-  $("local-prev").disabled = !snapshot?.has_previous;
-  $("local-next").disabled = !snapshot?.has_next;
+  $("local-prev").disabled = queue.active ? !queue.neighbor(-1) : !snapshot?.has_previous;
+  $("local-next").disabled = queue.active ? !queue.neighbor(1) : !snapshot?.has_next;
   localToggle.disabled = !hasTrack || waiting || Boolean(service && stopped);
   const canPlay = stopped || snapshot.paused;
   const toggleLabel = canPlay ? "Воспроизвести" : "Пауза";
@@ -65,19 +66,28 @@ async function playProvider(track, command) {
   try {
     if (command === "youtube") {
       await invoke("playback", { control: { type: "close" } });
-      if (action === playbackAction && library && !guestMode) youtube.open(track, volume);
+      if (action === playbackAction && library) youtube.open(track, volume);
       return;
     }
     const snapshot = await invoke("play_" + command, { trackId: track.track_id, title: track.title });
     if (action === playbackAction) renderPlayback(snapshot);
   } catch (error) {
-    if (action === playbackAction) renderPlayback(null, String(error));
+    if (action === playbackAction) renderPlayback({state:"error"}, String(error));
   } finally {
     playbackRequests--;
   }
 }
 
 async function controlPlayback(type, value = {}) {
+  if (queue.active && (type === "previous" || type === "next")) {
+    startEntry(queue.neighbor(type === "next" ? 1 : -1));
+    return;
+  }
+  if (type === "close") {
+    queueRun = null;
+    queue.current = null;
+    playbackAction++;
+  }
   if (youtube.active) {
     if (type !== "close") return youtube.send(type, value);
     youtube.close();
@@ -119,6 +129,8 @@ for (const button of document.querySelectorAll(".open-audio")) {
       youtube.close();
       renderPlayback(null);
     }
+    queueRun = null;
+    queue.current = null;
     choosingAudio = true;
     button.disabled = true;
     const action = ++playbackAction;

@@ -28,7 +28,7 @@ const youtube = (() => {
       [-1]: "Не удалось загрузить плеер YouTube. Проверь подключение."
     })[code] || "Ошибка встроенного плеера YouTube.";
     close();
-    renderPlayback(null, reason);
+    renderPlayback({state:"error"}, reason);
   }
 
   function open(track, volume) {

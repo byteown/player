@@ -105,12 +105,12 @@ function trackRow(row) {
 
   function show(track) {
     const name = providers[track.service];
-    const embedded = embeddedProviders.has(track.service) && !guestMode;
+    const embedded = embeddedProviders.has(track.service) && (!guestMode || track.service === "youtube");
     const label = embedded ? "Воспроизвести" : "Открыть в сервисе";
     const title = button(label + " «" + track.title + "» · " + name, track.title, "song", async () => {
       message("library-message");
       try {
-        if (embedded) await playProvider(track, providerCommands[track.service]);
+        if (embedded) startEntry(queue.add(queueSources(row,track),true));
         else await invoke("open_track", {service:track.service,trackId:track.track_id});
       } catch (error) {
         message("library-message", errors[error] ?? errors.unexpected);
@@ -171,6 +171,10 @@ function trackRow(row) {
       });
     like.setAttribute("aria-pressed",String(track.own));
     action.replaceChildren(like);
+    action.append(
+      button("В конец очереди · " + track.title, "В очередь", "plain enqueue", () => enqueue(row,track,false)),
+      button("Слушать следующим · " + track.title, "Следом", "plain insert-next", () => enqueue(row,track,true))
+    );
     if (!guestMode && row.sources.some(s => s.imported)) {
       action.append(button(row.hidden ? "Вернуть запись в библиотеку" : "Скрыть запись на этом устройстве",
         row.hidden ? "Вернуть" : "Скрыть","plain visibility", () => toggleHidden(row)));
