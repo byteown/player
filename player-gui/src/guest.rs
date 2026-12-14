@@ -95,7 +95,7 @@ impl Guest {
         self.with_db(|db| {
             let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
             if revision(&tx)? != base_revision {
-                return Ok(Changed { library: read_library(&tx)?, conflict: true });
+                return Ok(Changed { library: read_library(&tx)?.into(), conflict: true });
             }
             let changed = match change {
                 Change::Like { track } => tx.execute(
@@ -116,7 +116,7 @@ impl Guest {
             }
             let library = read_library(&tx)?;
             tx.commit()?;
-            Ok(Changed { library, conflict: false })
+            Ok(Changed { library: library.into(), conflict: false })
         })
     }
 
@@ -265,7 +265,7 @@ mod tests {
                 )
                 .unwrap();
             assert!(!saved.conflict);
-            assert_eq!(saved.library.revision, 1);
+            assert_eq!(saved.library.snapshot.revision, 1);
         }
         {
             let guest = Guest::new(path.clone());
@@ -287,7 +287,7 @@ mod tests {
                 )
                 .unwrap();
             assert!(stale.conflict);
-            assert_eq!(stale.library.tracks.len(), 1);
+            assert_eq!(stale.library.snapshot.tracks.len(), 1);
             let removed = guest
                 .change(
                     1,
@@ -298,7 +298,7 @@ mod tests {
                 )
                 .unwrap();
             assert!(!removed.conflict);
-            assert!(removed.library.tracks.is_empty());
+            assert!(removed.library.snapshot.tracks.is_empty());
         }
         std::fs::remove_file(path).unwrap();
     }

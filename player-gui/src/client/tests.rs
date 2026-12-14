@@ -18,6 +18,69 @@ fn future_expiry() -> i64 {
 }
 
 #[test]
+fn persists_offline_edits_and_reuses_the_frozen_request_after_lost_reply() {
+    let token = "d".repeat(64);
+    let session = serde_json::json!({"token":token, "expires_at":future_expiry()}).to_string();
+    let initial = r#"{"revision":7,"tracks":[]}"#;
+    let concurrent = r#"{"revision":9,"tracks":[{"service":"youtube","track_id":"second","title":"Another","artist":""}]}"#;
+    let applied = r#"{"revision":10,"tracks":[{"service":"spotify","track_id":"first","title":"Saved","artist":""}]}"#;
+    let latest = r#"{"revision":11,"tracks":[]}"#;
+    let (url, server) = serve(
+        vec![
+            ("POST /v1/session", 200, session),
+            ("GET /v1/likes", 200, initial.into()),
+            ("GET /v1/likes", 503, String::new()),
+            ("GET /v1/likes", 503, String::new()),
+            ("GET /v1/likes", 200, concurrent.into()),
+            ("POST /v2/likes/changes", 503, String::new()),
+            ("GET /v1/likes", 200, applied.into()),
+            ("POST /v2/likes/changes", 200, r#"{"revision":10}"#.into()),
+            ("GET /v1/likes", 200, latest.into()),
+        ],
+        token,
+    );
+    let _vault = Cleanup(SessionVault::new(&url));
+    let cache = std::env::temp_dir().join(format!(
+        "player-outbox-{}-{}.sqlite3",
+        std::process::id(),
+        std::time::UNIX_EPOCH.elapsed().unwrap().as_nanos()
+    ));
+    {
+        let client = Client::new(&url, Some(cache.clone())).unwrap();
+        client
+            .sign_in("Listener".into(), "fixture password".into())
+            .unwrap();
+        let change = Change::Like {
+            track: Track {
+                service: Service::Spotify,
+                track_id: "first".into(),
+                title: "Saved".into(),
+                artist: String::new(),
+            },
+        };
+        let result = client.change(7, change).unwrap().library;
+        assert!(result.offline);
+        assert_eq!(result.pending, 1);
+        assert_eq!(result.snapshot.tracks[0].track_id, "first");
+    }
+    let client = Client::new(&url, Some(cache.clone())).unwrap();
+    let offline = client.restore().unwrap().unwrap().library;
+    assert!(offline.offline);
+    assert_eq!(offline.pending, 1);
+    let failed = client.library(true).unwrap();
+    assert!(failed.offline);
+    assert_eq!(failed.pending, 1);
+    assert_eq!(client.library(false).unwrap().pending, 1);
+    let online = client.library(true).unwrap();
+    assert!(!online.offline);
+    assert_eq!(online.pending, 0);
+    assert_eq!(online.snapshot.revision, 11);
+    assert!(online.snapshot.tracks.is_empty());
+    server.join().unwrap();
+    std::fs::remove_file(cache).unwrap();
+}
+
+#[test]
 fn restores_windows_session_and_revokes_it_on_signout() {
     let token = "b".repeat(64);
     let response = serde_json::json!({"token":token, "expires_at":future_expiry()}).to_string();
@@ -34,18 +97,19 @@ fn restores_windows_session_and_revokes_it_on_signout() {
     let cleanup = Cleanup(SessionVault::new(&url));
     assert!(cleanup.0.read().unwrap().is_none());
     {
-        let app = Client::new(&url).unwrap();
+        let app = Client::new(&url, None).unwrap();
         assert_eq!(
             app.sign_in("Listener".into(), "fixture password".into())
                 .unwrap()
+                .snapshot
                 .revision,
             7
         );
     }
-    let app = Client::new(&url).unwrap();
+    let app = Client::new(&url, None).unwrap();
     let restored = app.restore().unwrap().unwrap();
     assert_eq!(restored.login, "listener");
-    assert_eq!(restored.library.revision, 7);
+    assert_eq!(restored.library.snapshot.revision, 7);
     app.sign_out().unwrap();
     assert!(app.restore().unwrap().is_none());
     server.join().unwrap();
@@ -66,7 +130,7 @@ fn drops_expired_or_revoked_persistent_session() {
         .unwrap();
         saved.0.write(&mut payload).unwrap();
         assert!(matches!(
-            Client::new(&url).unwrap().restore(),
+            Client::new(&url, None).unwrap().restore(),
             Err(ClientError::SignedOut)
         ));
         assert!(saved.0.read().unwrap().is_none());
@@ -83,6 +147,7 @@ fn serve(
     // A nonblocking accept keeps a failing test from leaving its worker stuck.
     listener.set_nonblocking(true).unwrap();
     let join = thread::spawn(move || {
+        let mut last_attempt = None;
         for (request_line, status, body) in responses {
             let deadline = std::time::Instant::now() + Duration::from_secs(8);
             let mut socket = loop {
@@ -107,6 +172,7 @@ fn serve(
             assert!(line.starts_with(request_line));
             let mut auth_matches = false;
             let mut size = 0;
+            let mut key = None;
             loop {
                 line.clear();
                 assert_ne!(reader.read_line(&mut line).unwrap(), 0);
@@ -123,10 +189,23 @@ fn serve(
                 if name.eq_ignore_ascii_case("content-length") {
                     size = value.trim().parse::<usize>().unwrap();
                 }
+                if name.eq_ignore_ascii_case("idempotency-key") {
+                    key = Some(value.trim().to_owned());
+                }
             }
             if request_line.starts_with("POST ") {
-                reader.read_exact(&mut vec![0; size]).unwrap();
-            } else {
+                let mut payload = vec![0; size];
+                reader.read_exact(&mut payload).unwrap();
+                if request_line == "POST /v2/likes/changes" {
+                    let signature = (key.expect("idempotency key"), payload);
+                    assert_eq!(signature.0.len(), 32);
+                    if let Some(previous) = &last_attempt {
+                        assert_eq!(&signature, previous);
+                    }
+                    last_attempt = Some(signature);
+                }
+            }
+            if request_line != "POST /v1/session" {
                 assert!(auth_matches);
             }
             write!(socket,"HTTP/1.1 {status} Fixture\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",body.len()).unwrap();

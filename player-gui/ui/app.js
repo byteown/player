@@ -19,6 +19,7 @@ const errors = {
   guest_unavailable: "Не удалось открыть локальную библиотеку. Попробуй ещё раз.",
   signed_out: "Сессия истекла. Войди снова.",
   session_storage: "Не удалось получить доступ к защищённому хранилищу Windows.",
+  account_storage: "Не удалось открыть хранилище изменений. Проверь доступ к папке данных Player.",
   invalid_track: "Проверь название и ссылку на трек Spotify, Яндекс Музыки или YouTube.",
   unavailable: "Сервер недоступен. Проверь подключение и повтори.",
   too_many_requests: "Слишком много запросов. Повтори через минуту.",
@@ -112,12 +113,15 @@ function showLibrary(login, newLibrary, local = false) {
   $("search").focus();
 }
 
-function setLibrary(newLibrary) {
-  if (library?.revision !== newLibrary.revision) {
+function setLibrary(newLibrary, changed = false) {
+  if (changed || library?.revision !== newLibrary.revision || library?.pending !== newLibrary.pending) {
     library = newLibrary;
     render();
   }
-  status(guestMode ? "На этом устройстве" : "Синхронизировано");
+  if (guestMode) status("На этом устройстве");
+  else if (newLibrary.pending) status(`Ожидают отправки · ${newLibrary.pending}`, newLibrary.offline);
+  else if (newLibrary.offline) status("Нет связи · локальная копия", true);
+  else status("Синхронизировано");
 }
 
 function render() {
@@ -202,7 +206,7 @@ async function change(command, values, target) {
   message(target);
   try {
     const result = await invoke(command, { revision: library.revision, local: guestMode, ...values });
-    setLibrary(result.library);
+    setLibrary(result.library, true);
     if (result.conflict) {
       message(target, guestMode
         ? "Плейлист изменился в другом окне. Проверь изменения и повтори действие."
@@ -228,7 +232,7 @@ async function refresh(announce = false) {
     status("Обновление…");
   }
   try {
-    setLibrary(await invoke("library", { local: guestMode }));
+    setLibrary(await invoke("library", { local: guestMode, force: announce }));
   } catch (error) {
     if (error === "signed_out") {
       showSignin(errors.signed_out);

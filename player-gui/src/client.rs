@@ -1,5 +1,11 @@
-use std::{net::IpAddr, sync::Mutex, time::Duration};
+use std::{
+    net::IpAddr,
+    path::PathBuf,
+    sync::Mutex,
+    time::{Duration, Instant},
+};
 
+use crate::outbox::{Outbox, Pending};
 use crate::session_vault::SessionVault;
 
 #[cfg(all(test, windows))]
@@ -44,7 +50,25 @@ impl SavedSession {
 #[derive(Serialize)]
 pub struct RestoredSession {
     login: String,
-    library: Library,
+    library: LibraryView,
+}
+
+#[derive(Serialize)]
+pub struct LibraryView {
+    #[serde(flatten)]
+    pub snapshot: Library,
+    pub pending: usize,
+    pub offline: bool,
+}
+
+impl From<Library> for LibraryView {
+    fn from(snapshot: Library) -> Self {
+        Self {
+            snapshot,
+            pending: 0,
+            offline: false,
+        }
+    }
 }
 
 #[derive(Serialize)]
@@ -55,7 +79,7 @@ struct Credentials {
 
 #[derive(Serialize)]
 pub struct Changed {
-    pub library: Library,
+    pub library: LibraryView,
     pub conflict: bool,
 }
 
@@ -69,6 +93,7 @@ pub enum ClientError {
     GuestUnavailable,
     SignedOut,
     SessionStorage,
+    AccountStorage,
     InvalidTrack,
     Unavailable,
     TooManyRequests,
@@ -80,10 +105,12 @@ pub struct Client {
     agent: ureq::Agent,
     session: Mutex<Option<SavedSession>>,
     vault: SessionVault,
+    outbox: Option<Outbox>,
+    retry: Mutex<Option<(Instant, u32)>>,
 }
 
 impl Client {
-    pub fn new(base_url: &str) -> Option<Self> {
+    pub fn new(base_url: &str, cache_path: Option<PathBuf>) -> Option<Self> {
         let base_url = Url::parse(base_url).ok()?;
         let loopback = match base_url.host()? {
             Host::Ipv4(ip) => IpAddr::V4(ip).is_loopback(),
@@ -113,18 +140,24 @@ impl Client {
             base_url,
             agent: config.build().into(),
             session: Mutex::new(None),
+            outbox: cache_path.map(Outbox::new),
+            retry: Mutex::new(None),
         })
     }
 
-    pub fn sign_in(&self, login: String, password: String) -> Result<Library, ClientError> {
+    pub fn sign_in(&self, login: String, password: String) -> Result<LibraryView, ClientError> {
         self.authenticate("v1/session", Credentials { login, password })
     }
 
-    pub fn register(&self, login: String, password: String) -> Result<Library, ClientError> {
+    pub fn register(&self, login: String, password: String) -> Result<LibraryView, ClientError> {
         self.authenticate("v1/accounts", Credentials { login, password })
     }
 
-    fn authenticate(&self, path: &str, credentials: Credentials) -> Result<Library, ClientError> {
+    fn authenticate(
+        &self,
+        path: &str,
+        credentials: Credentials,
+    ) -> Result<LibraryView, ClientError> {
         let mut current = self.session.lock().map_err(|_| ClientError::Unexpected)?;
         let mut response = self
             .agent
@@ -152,13 +185,31 @@ impl Client {
             return Err(ClientError::Unexpected);
         }
         let library = self.read_library(&session.token)?;
+        let view = if let Some(outbox) = &self.outbox {
+            let scope = self.scope(&session);
+            outbox
+                .save_snapshot(&scope, &library)
+                .map_err(cache_error)?;
+            let (snapshot, pending) = outbox
+                .project(&scope)
+                .map_err(cache_error)?
+                .ok_or(ClientError::AccountStorage)?;
+            LibraryView {
+                snapshot,
+                pending,
+                offline: false,
+            }
+        } else {
+            library.into()
+        };
         let mut encoded = serde_json::to_vec(&session).map_err(|_| ClientError::Unexpected)?;
         self.vault
             .write(&mut encoded)
             .map_err(|_| ClientError::SessionStorage)?;
+        self.clear_retry()?;
         *current = Some(session);
 
-        Ok(library)
+        Ok(view)
     }
 
     pub fn sign_out(&self) -> Result<(), ClientError> {
@@ -189,7 +240,7 @@ impl Client {
             *current = None;
             return Err(ClientError::SignedOut);
         }
-        match self.read_library(&saved.token) {
+        match self.sync(&saved, true) {
             Ok(library) => {
                 let login = saved.login.clone();
                 *current = Some(saved);
@@ -228,11 +279,11 @@ impl Client {
         Ok(())
     }
 
-    pub fn library(&self) -> Result<Library, ClientError> {
+    pub fn library(&self, force: bool) -> Result<LibraryView, ClientError> {
         let current = self.session.lock().map_err(|_| ClientError::Unexpected)?;
         let session = current.as_ref().ok_or(ClientError::SignedOut)?;
 
-        self.read_library(&session.token)
+        self.sync(session, force)
     }
 
     pub fn music_library(&self) -> Result<player_library::Library, ClientError> {
@@ -251,6 +302,17 @@ impl Client {
         if !update.is_valid() {
             return Err(ClientError::InvalidTrack);
         }
+        if let Some(outbox) = &self.outbox {
+            let scope = self.scope(session);
+            outbox
+                .queue(&scope, &update.changes[0])
+                .map_err(cache_error)?;
+            let library = self.sync(session, false)?;
+            return Ok(Changed {
+                library,
+                conflict: false,
+            });
+        }
         let response = self
             .agent
             .post(self.endpoint("v1/likes/changes"))
@@ -265,13 +327,118 @@ impl Client {
         drop(response);
 
         Ok(Changed {
-            library: self.read_library(&session.token)?,
+            library: self.read_library(&session.token)?.into(),
             conflict,
         })
     }
 
     fn read_library(&self, token: &str) -> Result<Library, ClientError> {
         self.read_snapshot("v1/likes", token)
+    }
+
+    fn sync(&self, session: &SavedSession, force: bool) -> Result<LibraryView, ClientError> {
+        if session.expired() {
+            self.remove_saved(&session.token)?;
+            return Err(ClientError::SignedOut);
+        }
+        let Some(outbox) = &self.outbox else {
+            return self.read_library(&session.token).map(Into::into);
+        };
+        let scope = self.scope(session);
+        let delayed = self
+            .retry
+            .lock()
+            .map_err(|_| ClientError::Unexpected)?
+            .is_some_and(|(next, _)| next > Instant::now());
+        let offline = if delayed && !force {
+            true
+        } else {
+            match self.sync_online(session, outbox, &scope) {
+                Ok(()) => {
+                    self.clear_retry()?;
+                    false
+                }
+                Err(ClientError::SignedOut) => {
+                    self.remove_saved(&session.token)?;
+                    return Err(ClientError::SignedOut);
+                }
+                Err(ClientError::Unavailable | ClientError::TooManyRequests) => {
+                    let mut retry = self.retry.lock().map_err(|_| ClientError::Unexpected)?;
+                    let attempt = retry.map_or(0, |(_, attempt)| (attempt + 1).min(5));
+                    *retry = Some((Instant::now() + Duration::from_secs(2 << attempt), attempt));
+                    true
+                }
+                Err(error) => return Err(error),
+            }
+        };
+        let (snapshot, pending) = outbox
+            .project(&scope)
+            .map_err(cache_error)?
+            .ok_or(ClientError::Unavailable)?;
+        Ok(LibraryView {
+            snapshot,
+            pending,
+            offline,
+        })
+    }
+
+    fn sync_online(
+        &self,
+        session: &SavedSession,
+        outbox: &Outbox,
+        scope: &str,
+    ) -> Result<(), ClientError> {
+        let mut snapshot = self.read_library(&session.token)?;
+        outbox
+            .save_snapshot(scope, &snapshot)
+            .map_err(cache_error)?;
+        for _ in 0..8 {
+            let Some(pending) = outbox
+                .freeze_head(scope, snapshot.revision)
+                .map_err(cache_error)?
+            else {
+                break;
+            };
+            let conflict = self.submit(session, &pending)?;
+            snapshot = self.read_library(&session.token)?;
+            if conflict {
+                // After a proven 409, reapply this explicit local action on the
+                // current snapshot. Never rebase just because a response was lost.
+                outbox
+                    .save_snapshot(scope, &snapshot)
+                    .map_err(cache_error)?;
+                outbox.rebase(scope, &pending.key).map_err(cache_error)?;
+            } else {
+                outbox
+                    .acknowledge(scope, &pending.key, &snapshot)
+                    .map_err(cache_error)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn submit(&self, session: &SavedSession, pending: &Pending) -> Result<bool, ClientError> {
+        let response = self
+            .agent
+            .post(self.endpoint("v2/likes/changes"))
+            .header("Authorization", format!("Bearer {}", session.token))
+            .header("Idempotency-Key", &pending.key)
+            .send_json(&pending.update)
+            .map_err(|_| ClientError::Unavailable)?;
+        let status = response.status().as_u16();
+        if status != 409 {
+            validate_status(status)?;
+        }
+        Ok(status == 409)
+    }
+
+    fn scope(&self, session: &SavedSession) -> String {
+        format!("{}\n{}", self.base_url, session.login)
+    }
+
+    fn clear_retry(&self) -> Result<(), ClientError> {
+        *self.retry.lock().map_err(|_| ClientError::Unexpected)? = None;
+        Ok(())
     }
 
     fn read_snapshot<T: serde::de::DeserializeOwned>(
@@ -303,6 +470,11 @@ fn validate_status(status: u16) -> Result<(), ClientError> {
         400 | 422 => Err(ClientError::InvalidTrack),
         401 => Err(ClientError::SignedOut),
         429 => Err(ClientError::TooManyRequests),
+        500..=599 => Err(ClientError::Unavailable),
         _ => Err(ClientError::Unexpected),
     }
+}
+
+fn cache_error(_error: rusqlite::Error) -> ClientError {
+    ClientError::AccountStorage
 }

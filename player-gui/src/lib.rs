@@ -2,6 +2,7 @@ mod audio;
 mod client;
 mod guest;
 mod links;
+mod outbox;
 mod session_vault;
 
 use std::sync::Arc;
@@ -10,7 +11,7 @@ use tauri::{AppHandle, Manager, State};
 use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_opener::OpenerExt;
 
-use crate::client::{Change, Changed, Client, ClientError, Library, Service};
+use crate::client::{Change, Changed, Client, ClientError, Library, LibraryView, Service};
 use crate::guest::Guest;
 
 #[tauri::command]
@@ -55,7 +56,7 @@ async fn sign_in(
     client: State<'_, Arc<Client>>,
     login: String,
     password: String,
-) -> Result<Library, ClientError> {
+) -> Result<LibraryView, ClientError> {
     request(client, move |client| client.sign_in(login, password)).await
 }
 
@@ -64,7 +65,7 @@ async fn register_account(
     client: State<'_, Arc<Client>>,
     login: String,
     password: String,
-) -> Result<Library, ClientError> {
+) -> Result<LibraryView, ClientError> {
     request(client, move |client| client.register(login, password)).await
 }
 
@@ -103,11 +104,12 @@ async fn library(
     client: State<'_, Arc<Client>>,
     guest: State<'_, Arc<Guest>>,
     local: bool,
-) -> Result<Library, ClientError> {
+    force: Option<bool>,
+) -> Result<LibraryView, ClientError> {
     if local {
-        request(guest, Guest::library).await
+        request(guest, |guest| guest.library().map(Into::into)).await
     } else {
-        request(client, Client::library).await
+        request(client, move |client| client.library(force.unwrap_or(false))).await
     }
 }
 
@@ -193,20 +195,28 @@ async fn request<S: Send + Sync + 'static, T: Send + 'static>(
 pub fn run() {
     let base_url = std::env::var("PLAYER_GUI_SERVER_URL")
         .unwrap_or_else(|_| "http://127.0.0.1:8080".to_owned());
-    let client = Client::new(&base_url).expect("Invalid PLAYER_GUI_SERVER_URL");
     let paths = std::env::args_os().skip(1).map(Into::into).collect();
     let audio = audio::Playback::start(paths).expect("Could not start local playback");
     tauri::Builder::default()
-        .manage(Arc::new(client))
         .manage(audio)
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
-        .setup(|app| {
+        .setup(move |app| {
             let path = match std::env::var_os("PLAYER_GUI_GUEST_DB") {
                 Some(path) => path.into(),
                 None => app.path().app_local_data_dir()?.join("guest.sqlite3"),
             };
             app.manage(Arc::new(Guest::new(path)));
+            let account_db = match std::env::var_os("PLAYER_GUI_ACCOUNT_DB") {
+                Some(path) => path.into(),
+                None => app
+                    .path()
+                    .app_local_data_dir()?
+                    .join("account-cache.sqlite3"),
+            };
+            let client =
+                Client::new(&base_url, Some(account_db)).expect("Invalid PLAYER_GUI_SERVER_URL");
+            app.manage(Arc::new(client));
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
