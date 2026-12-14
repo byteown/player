@@ -97,6 +97,15 @@ impl Outbox {
         Ok(())
     }
 
+    pub fn can_skip_snapshot(&self, scope: &str, revision: i64) -> rusqlite::Result<bool> {
+        self.open()?.query_row(
+            "SELECT EXISTS(SELECT 1 FROM snapshots WHERE scope=?1 AND revision=?2)
+             AND NOT EXISTS(SELECT 1 FROM pending WHERE scope=?1)",
+            params![scope, revision],
+            |row| row.get(0),
+        )
+    }
+
     pub fn save_snapshot(&self, scope: &str, snapshot: &Snapshot) -> rusqlite::Result<()> {
         let data = json(snapshot)?;
         self.open()?.execute(

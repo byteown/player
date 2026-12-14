@@ -251,12 +251,19 @@ async fn update_likes(
 async fn sync_snapshot(
     State(app): State<Arc<App>>,
     headers: HeaderMap,
-) -> Result<Json<sync::Snapshot>, ApiError> {
+) -> Result<Response, ApiError> {
     let digest = bearer(&headers)?;
-    app.database(move |store| store.sync_snapshot(&digest))
+    let revision = headers
+        .get("x-player-revision")
+        .and_then(|value| value.to_str().ok()?.parse::<i64>().ok());
+    match app
+        .database(move |store| store.sync_snapshot(&digest, revision))
         .await?
-        .map(Json)
-        .ok_or(UNAUTHORIZED)
+    {
+        None => Err(UNAUTHORIZED),
+        Some(store::SyncResult::Unchanged) => Ok(StatusCode::NO_CONTENT.into_response()),
+        Some(store::SyncResult::Changed(snapshot)) => Ok(Json(snapshot).into_response()),
+    }
 }
 
 async fn sync_likes(

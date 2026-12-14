@@ -315,11 +315,15 @@ impl Client {
         Ok(())
     }
 
-    pub fn library(&self, force: bool) -> Result<LibraryView, ClientError> {
+    pub fn library(
+        &self,
+        force: bool,
+        revision: Option<i64>,
+    ) -> Result<Option<LibraryView>, ClientError> {
         let current = self.session.lock().map_err(|_| ClientError::Unexpected)?;
         let session = current.as_ref().ok_or(ClientError::SignedOut)?;
 
-        self.sync(session, force)
+        self.sync_view(session, force, if force { None } else { revision })
     }
 
     pub fn set_hidden(
@@ -416,12 +420,24 @@ impl Client {
     }
 
     fn sync(&self, session: &SavedSession, force: bool) -> Result<LibraryView, ClientError> {
+        self.sync_view(session, force, None)?
+            .ok_or(ClientError::Unexpected)
+    }
+
+    fn sync_view(
+        &self,
+        session: &SavedSession,
+        force: bool,
+        revision: Option<i64>,
+    ) -> Result<Option<LibraryView>, ClientError> {
         if session.expired() {
             self.remove_saved(&session.token)?;
             return Err(ClientError::SignedOut);
         }
         let Some(outbox) = &self.outbox else {
-            return self.read_library(&session.token).map(Into::into);
+            return self
+                .read_library(&session.token)
+                .map(|view| Some(view.into()));
         };
         let scope = self.scope(session);
         let delayed = self
@@ -432,8 +448,12 @@ impl Client {
         let offline = if delayed && !force {
             true
         } else {
-            match self.sync_online(session, outbox, &scope) {
-                Ok(()) => {
+            match self.sync_online(session, outbox, &scope, revision) {
+                Ok(false) => {
+                    self.clear_retry()?;
+                    return Ok(None);
+                }
+                Ok(true) => {
                     self.clear_retry()?;
                     false
                 }
@@ -454,14 +474,14 @@ impl Client {
             .project(&scope)
             .map_err(cache_error)?
             .ok_or(ClientError::Unavailable)?;
-        Ok(LibraryView {
+        Ok(Some(LibraryView {
             recordings: snapshot.recordings(),
             hidden: outbox.hidden(&scope).map_err(cache_error)?,
             snapshot: snapshot.library,
             settings: snapshot.settings,
             pending,
             offline,
-        })
+        }))
     }
 
     fn sync_online(
@@ -469,8 +489,36 @@ impl Client {
         session: &SavedSession,
         outbox: &Outbox,
         scope: &str,
-    ) -> Result<(), ClientError> {
-        let mut snapshot = self.read_sync_snapshot(&session.token)?;
+        revision: Option<i64>,
+    ) -> Result<bool, ClientError> {
+        // Only skip projection if both the displayed revision and durable cache
+        // agree and there is no local operation (including a lost response).
+        let mut snapshot = if let Some(revision) = revision
+            && outbox
+                .can_skip_snapshot(scope, revision)
+                .map_err(cache_error)?
+        {
+            let mut response = self
+                .agent
+                .get(self.endpoint("v2/sync"))
+                .header("Authorization", format!("Bearer {}", session.token))
+                .header("x-player-revision", revision.to_string())
+                .call()
+                .map_err(|_| ClientError::Unavailable)?;
+            let status = response.status().as_u16();
+            if status == 204 {
+                return Ok(false);
+            }
+            validate_status(status)?;
+            response
+                .body_mut()
+                .with_config()
+                .limit(64 * 1024 * 1024)
+                .read_json()
+                .map_err(|_| ClientError::Unexpected)?
+        } else {
+            self.read_sync_snapshot(&session.token)?
+        };
         outbox
             .save_snapshot(scope, &snapshot)
             .map_err(cache_error)?;
@@ -496,7 +544,7 @@ impl Client {
                     .map_err(cache_error)?;
             }
         }
-        Ok(())
+        Ok(true)
     }
 
     fn submit(&self, session: &SavedSession, pending: &Pending) -> Result<bool, ClientError> {

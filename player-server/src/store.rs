@@ -91,12 +91,19 @@ impl Store {
         Ok(Some(own_snapshot(&transaction, account_id, revision)?))
     }
 
-    pub fn sync_snapshot(&mut self, digest: &[u8]) -> Result<Option<sync::Snapshot>> {
+    pub fn sync_snapshot(
+        &mut self,
+        digest: &[u8],
+        known_revision: Option<i64>,
+    ) -> Result<Option<SyncResult>> {
         let tx = self.0.transaction()?;
         let Some((account_id, revision)) = session_account(&tx, digest)? else {
             return Ok(None);
         };
-        Ok(Some(sync::Snapshot {
+        if known_revision == Some(revision) {
+            return Ok(Some(SyncResult::Unchanged));
+        }
+        Ok(Some(SyncResult::Changed(sync::Snapshot {
             library: own_snapshot(&tx, account_id, revision)?,
             settings: read_settings(&tx, account_id)?,
             imported: liked_tracks(&tx, account_id, true)?,
@@ -104,7 +111,7 @@ impl Store {
                 .into_iter()
                 .map(|entry| entry.track)
                 .collect(),
-        }))
+        })))
     }
 
     pub fn library(&mut self, digest: &[u8]) -> Result<Option<Library>> {
@@ -437,4 +444,9 @@ fn session_account(connection: &Connection, digest: &[u8]) -> Result<Option<(i64
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
         .optional()?)
+}
+
+pub enum SyncResult {
+    Unchanged,
+    Changed(sync::Snapshot),
 }

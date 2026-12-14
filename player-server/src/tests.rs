@@ -521,6 +521,29 @@ async fn sorting_syncs_to_the_same_account_without_affecting_other_accounts() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(synced["settings"]["sort"], "title");
     assert_eq!(synced["revision"], 1);
+    for (token, revision, expected) in [
+        (&phone, "1", StatusCode::NO_CONTENT),
+        (&phone, "0", StatusCode::OK),
+        (&phone, "invalid", StatusCode::OK),
+        (&other, "1", StatusCode::OK),
+        (&"z".repeat(64), "1", StatusCode::UNAUTHORIZED),
+    ] {
+        let response = app
+            .clone()
+            .oneshot(
+                Request::get("/v2/sync")
+                    .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                    .header("x-player-revision", revision)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), expected);
+        if expected == StatusCode::NO_CONTENT {
+            assert!(to_bytes(response.into_body(), 0).await.unwrap().is_empty());
+        }
+    }
     let (_, private) = request(&app, Method::GET, "/v2/sync", Some(&other), None).await;
     assert_eq!(private["settings"]["sort"], "newest");
     let invalid = json!({"base_revision":1,"changes":[{"sort":"unexpected"}]});

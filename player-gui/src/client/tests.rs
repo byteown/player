@@ -29,6 +29,7 @@ fn persists_offline_edits_and_reuses_the_frozen_request_after_lost_reply() {
         vec![
             ("POST /v1/session", 200, session),
             ("GET /v2/sync", 200, initial.into()),
+            ("GET /v2/sync", 204, String::new()),
             ("GET /v2/sync", 503, String::new()),
             ("GET /v2/sync", 503, String::new()),
             ("GET /v2/sync", 200, concurrent.into()),
@@ -50,6 +51,7 @@ fn persists_offline_edits_and_reuses_the_frozen_request_after_lost_reply() {
         client
             .sign_in("Listener".into(), "fixture password".into())
             .unwrap();
+        assert!(client.library(false, Some(7)).unwrap().is_none());
         let change = Change::Like {
             track: Track {
                 service: Service::Spotify,
@@ -67,11 +69,11 @@ fn persists_offline_edits_and_reuses_the_frozen_request_after_lost_reply() {
     let offline = client.restore().unwrap().unwrap().library;
     assert!(offline.offline);
     assert_eq!(offline.pending, 1);
-    let failed = client.library(true).unwrap();
+    let failed = client.library(true, None).unwrap().unwrap();
     assert!(failed.offline);
     assert_eq!(failed.pending, 1);
-    assert_eq!(client.library(false).unwrap().pending, 1);
-    let online = client.library(true).unwrap();
+    assert_eq!(client.library(false, Some(7)).unwrap().unwrap().pending, 1);
+    let online = client.library(true, None).unwrap().unwrap();
     assert!(!online.offline);
     assert_eq!(online.pending, 0);
     assert_eq!(online.snapshot.revision, 11);
@@ -171,6 +173,7 @@ fn serve(
             reader.read_line(&mut line).unwrap();
             assert!(line.starts_with(request_line));
             let mut auth_matches = false;
+            let mut revision = None;
             let mut size = 0;
             let mut key = None;
             loop {
@@ -186,12 +189,18 @@ fn serve(
                         .strip_prefix("Bearer ")
                         .is_some_and(|value| value == token);
                 }
+                if name.eq_ignore_ascii_case("x-player-revision") {
+                    revision = Some(value.trim().to_owned());
+                }
                 if name.eq_ignore_ascii_case("content-length") {
                     size = value.trim().parse::<usize>().unwrap();
                 }
                 if name.eq_ignore_ascii_case("idempotency-key") {
                     key = Some(value.trim().to_owned());
                 }
+            }
+            if request_line == "GET /v2/sync" {
+                assert_eq!(revision.as_deref(), (status == 204).then_some("7"));
             }
             if request_line.starts_with("POST ") {
                 let mut payload = vec![0; size];

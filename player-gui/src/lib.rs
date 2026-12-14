@@ -373,11 +373,15 @@ async fn library(
     guest: State<'_, Arc<Guest>>,
     local: bool,
     force: Option<bool>,
-) -> Result<LibraryView, ClientError> {
+    revision: Option<i64>,
+) -> Result<Option<LibraryView>, ClientError> {
     if local {
-        request(guest, Guest::library).await
+        request(guest, Guest::library).await.map(Some)
     } else {
-        request(client, move |client| client.library(force.unwrap_or(false))).await
+        request(client, move |client| {
+            client.library(force.unwrap_or(false), revision)
+        })
+        .await
     }
 }
 
