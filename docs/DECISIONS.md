@@ -1,0 +1,13 @@
+# Технические решения
+
+## Windows и границы интеграций · 14 декабря 2026
+
+Сохраняем локальный движок CPAL/Symphonia и Tauri. Сервисные адаптеры заявляют возможности отдельно для библиотеки и воспроизведения. Каждую интеграцию проверяем на полном треке с действующим аккаунтом и реальными событиями до включения в критерии готовности. CLI по-прежнему может открывать ссылки по запросу.
+
+- **Spotify.** Для библиотеки подходит Personal Web API с PKCE и `user-library-read`. Кандидат для нативного вывода — MIT-библиотека librespot, чья реализация Player отдаёт события, включая окончание и коррекцию позиции. Проверить актуальную авторизацию, лицензирование зависимостей, ограничения Spotify и собственную подписку Premium. Web Playback SDK — отдельный кандидат для WebView2, требующий проверки защищённого воспроизведения и регистрации внутреннего устройства Spotify. [PKCE](https://developer.spotify.com/personal/documentation/web-api/concepts/authorization-code-pkce-flow) · [SDK](https://developer.spotify.com/personal/documentation/web-playback-sdk/tutorials/getting-started) · [Исходник librespot](https://github.com/librespot-org/librespot/blob/dev/playback/src/player.rs)
+- **Яндекс Музыка.** MarshalX документирует авторизацию, лайки, метаданные и получение вариантов аудио для доступного аккаунту трека. Проверить HTTPS-поток и поддержку перемотки, прежде чем выбрать между Rust-адаптером и изолированным вызовом библиотеки. Многоплатформенный YMusicV4 даёт дополнительный пример интеграции. [API](https://ym.marshal.dev/readme.content/) · [Трек](https://ym.marshal.dev/yandex_music.track.track/) · [YMusicV4](https://github.com/ymusic-io/YMusicV4)
+- **YouTube Music.** Для библиотеки рассматриваем ytmusicapi. YouTube Data API уже используется для публичных плейлистов CLI. Отдельно проверим выборку лайков и отделение музыки от обычных видео. Для воспроизведения приоритет у видимого IFrame с корректной идентификацией клиента, реальным состоянием плеера и обработкой запрета встраивания. Проверить Referer, код 153 и требования к размеру в WebView2. Фоновый режим для IFrame ограничен правилами YouTube. [ytmusicapi](https://ytmusicapi.readthedocs.io/en/stable/reference/library.html) · [IFrame API](https://developers.google.com/youtube/iframe_api_reference) · [Требования YouTube](https://developers.google.com/youtube/terms/required-minimum-functionality)
+
+Сторонний код плееров нужно изолировать от привилегированных команд главного окна. Для Tauri учесть область доступа пользовательских команд и ограничения для фреймов. [Capabilities](https://v2.tauri.app/security/capabilities/)
+
+Кандидаты требуют проверки на реальных аккаунтах. Решение о включении зависимостей принимается при реализации соответствующего адаптера.

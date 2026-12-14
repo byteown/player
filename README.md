@@ -14,3 +14,4 @@ cargo run -p player-bin -- --open "https://music.yandex.ru/"
 - [Platform and service roadmap](docs/roadmap.md)
 - [Recommendations design discussion](docs/recommendations.md)
 - [Development history](docs/history.md)
+- [Implementation plan](docs/IMPLEMENTATION_PLAN.md) · [Current progress](docs/PROGRESS.md) · [Test results](docs/TESTING.md)
