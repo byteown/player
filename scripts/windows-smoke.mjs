@@ -51,6 +51,8 @@ try {
     WEBVIEW2_USER_DATA_FOLDER:path.join(dir,"profile"),
     WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS:"--remote-debugging-address=127.0.0.1 --remote-debugging-port="+inspect
   };
+  delete env.PLAYER_YOUTUBE_CLIENT_ID;
+  delete env.PLAYER_YOUTUBE_CLIENT_SECRET;
   delete env.PLAYER_SPOTIFY_CLIENT_ID;
   delete env.PLAYER_YANDEX_CLIENT_ID;
   delete env.PLAYER_YANDEX_CLIENT_SECRET;
@@ -91,13 +93,15 @@ try {
   assert.equal(await evaluate("document.querySelector('#spotify-connect').hidden"),true);
   await waitFor(()=>evaluate("document.querySelector('#yandex-status')?.textContent?.includes('Client ID')"));
   assert.equal(await evaluate("document.querySelector('#yandex-connect').hidden"),true);
+  await waitFor(()=>evaluate("document.querySelector('#youtube-status')?.textContent?.includes('Google')"));
+  assert.equal(await evaluate("document.querySelector('#youtube-connect').hidden"),true);
   await cdp("Emulation.setDeviceMetricsOverride",{width:375,height:720,deviceScaleFactor:1,mobile:false});
   assert.equal(await evaluate("document.documentElement.scrollWidth <= innerWidth"),true);
   await evaluate("document.querySelector('#connections-dialog').close()");
   await evaluate("document.querySelector('#open-settings').click()");
   await evaluate("document.querySelector('#signout').click()");
   await waitFor(()=>evaluate("document.querySelector('#signin')?.hidden === false"));
-  console.log("OK WebView2: sign-in, imported tracks, sorting, Spotify settings, narrow viewport, sign-out");
+  console.log("OK WebView2: sign-in, imported tracks, sorting, three provider settings, narrow viewport, sign-out");
 } finally {
   ws?.close();
   gui?.kill();

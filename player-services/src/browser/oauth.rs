@@ -14,11 +14,6 @@ use crate::Error;
 
 const CALLBACK: &str = "/callback";
 const MAX_AGE: Duration = Duration::from_secs(180);
-#[cfg(not(feature = "spotify-playback"))]
-const SCOPES: &str = "user-library-read user-read-private";
-#[cfg(feature = "spotify-playback")]
-const SCOPES: &str = "user-library-read user-read-private streaming";
-
 pub(super) struct PendingAuth {
     listener: TcpListener,
     pub redirect: Url,
@@ -28,7 +23,11 @@ pub(super) struct PendingAuth {
 }
 
 impl PendingAuth {
-    pub fn start(client_id: &str) -> Result<(Self, Url), Error> {
+    pub fn start(
+        client_id: &str,
+        mut authorization: Url,
+        scope: &str,
+    ) -> Result<(Self, Url), Error> {
         let listener =
             TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).map_err(|_| Error::Unavailable)?;
         listener
@@ -43,12 +42,10 @@ impl PendingAuth {
         let verifier = secret()?;
         let state = secret()?;
         let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()));
-        let mut authorization =
-            Url::parse("https://accounts.spotify.com/authorize").expect("fixed URL");
         authorization.query_pairs_mut().extend_pairs([
             ("response_type", "code"),
             ("client_id", client_id),
-            ("scope", SCOPES),
+            ("scope", scope),
             ("redirect_uri", redirect.as_str()),
             ("code_challenge_method", "S256"),
             ("code_challenge", &challenge),
@@ -77,9 +74,9 @@ impl PendingAuth {
                 Ok((mut stream, _)) => {
                     let result = callback(&mut stream, &self.redirect, &self.state);
                     let (status, body) = match &result {
-                        Ok(_) => ("200 OK", "Spotify authorized. Return to Player."),
-                        Err(Error::Cancelled) => ("200 OK", "Spotify authorization cancelled."),
-                        _ => ("400 Bad Request", "Unexpected Spotify callback."),
+                        Ok(_) => ("200 OK", "Вернитесь в Player для завершения входа."),
+                        Err(Error::Cancelled) => ("200 OK", "Вход отменён."),
+                        _ => ("400 Bad Request", "Некорректный ответ авторизации."),
                     };
                     let _ = write!(
                         stream,
@@ -207,7 +204,12 @@ mod tests {
 
     #[test]
     fn browser_url_has_pkce_and_an_ephemeral_loopback_callback() {
-        let (session, url) = PendingAuth::start("fixture").unwrap();
+        let (session, url) = PendingAuth::start(
+            "fixture",
+            Url::parse("https://accounts.spotify.com/authorize").unwrap(),
+            "user-library-read",
+        )
+        .unwrap();
         assert_eq!(url.host_str(), Some("accounts.spotify.com"));
         assert_eq!(session.redirect.host_str(), Some("127.0.0.1"));
         assert_eq!(session.redirect.path(), CALLBACK);
@@ -223,7 +225,12 @@ mod tests {
 
     #[test]
     fn loopback_returns_the_code_only_for_the_active_state() {
-        let (session, _url) = PendingAuth::start("fixture").unwrap();
+        let (session, _url) = PendingAuth::start(
+            "fixture",
+            Url::parse("https://accounts.spotify.com/authorize").unwrap(),
+            "user-library-read",
+        )
+        .unwrap();
         let address = session.listener.local_addr().unwrap();
         let valid = format!(
             "GET /callback?code=example&state={} HTTP/1.1\r\n\r\n",

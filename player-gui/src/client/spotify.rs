@@ -1,24 +1,14 @@
 use std::time::Duration;
 
-use player_library::{ConnectionInfo, Service, sync::ProviderImport};
-use player_services::{
-    Accounts, Authorization, Catalog, Error, SyncLimits, read_all_likes, spotify::Spotify,
-};
-use serde::Serialize;
-
-use super::{Client, ClientError, SavedSession, validate_status};
+use super::{Client, ClientError, ConnectionStatus, SavedSession};
 use crate::session_vault::SessionVault;
+#[cfg(feature = "spotify-playback")]
+use player_library::Service;
+use player_services::{Accounts, Authorization, Error, spotify::Spotify};
 
 pub(super) struct Provider {
     scope: String,
     adapter: Spotify,
-}
-
-#[derive(Serialize)]
-pub struct SpotifyStatus {
-    pub configured: bool,
-    pub connected: bool,
-    pub account: Option<ConnectionInfo>,
 }
 
 impl Client {
@@ -59,45 +49,13 @@ impl Client {
         operation(&session, &mut provider.adapter)
     }
 
-    pub fn spotify_status(&self) -> Result<SpotifyStatus, ClientError> {
-        let result = self.with_spotify(|session, adapter| {
-            let local = adapter
-                .restore()
-                .or_else(|error| {
-                    if error == Error::AuthorizationRequired {
-                        Ok(None)
-                    } else {
-                        Err(error)
-                    }
-                })
-                .map_err(provider_error)?;
-            let library: player_library::Library =
-                self.read_snapshot("v2/likes", &session.token)?;
-            let synced = library
-                .connections
-                .into_iter()
-                .find(|info| info.service == Service::Spotify);
-            let connected = local.is_some();
-            let account = match (local, synced) {
-                (Some(local), Some(synced)) if local.account_id == synced.account_id => {
-                    Some(synced)
-                }
-                (local, synced) => local.or(synced),
-            };
-            Ok(SpotifyStatus {
-                configured: true,
-                connected,
-                account,
-            })
-        });
-        if matches!(result, Err(ClientError::SpotifyConfiguration)) {
-            return Ok(SpotifyStatus {
-                configured: false,
-                connected: false,
-                account: None,
-            });
+    pub fn spotify_status(&self) -> Result<ConnectionStatus, ClientError> {
+        match self
+            .with_spotify(|session, adapter| self.provider_status(session, adapter, provider_error))
+        {
+            Err(ClientError::SpotifyConfiguration) => Ok(ConnectionStatus::unconfigured()),
+            other => other,
         }
-        result
     }
 
     pub fn spotify_begin(&self) -> Result<url::Url, ClientError> {
@@ -128,42 +86,17 @@ impl Client {
 
     pub fn spotify_import(&self) -> Result<(), ClientError> {
         self.with_spotify(|session, adapter| {
-            adapter
-                .restore()
-                .map_err(provider_error)?
-                .ok_or(ClientError::SpotifyDisconnected)?;
-            let before = self.read_sync_snapshot(&session.token)?;
-            let snapshot = read_all_likes(adapter as &mut dyn Catalog, SyncLimits::default())
-                .map_err(provider_error)?;
-            let body = ProviderImport {
-                base_revision: before.library.revision,
-                connection: snapshot.connection,
-                tracks: snapshot.tracks,
-            };
-            let response = self
-                .agent
-                .put(self.endpoint("v2/imports"))
-                .header("Authorization", format!("Bearer {}", session.token))
-                .send_json(&body)
-                .map_err(|_| ClientError::Unavailable)?;
-            let status = response.status().as_u16();
-            if status == 409 {
-                return Err(ClientError::SpotifyConflict);
-            }
-            validate_status(status)
+            self.import_provider(
+                session,
+                adapter,
+                provider_error,
+                ClientError::SpotifyConflict,
+            )
         })
     }
-
     pub fn spotify_disconnect(&self) -> Result<(), ClientError> {
         self.with_spotify(|session, adapter| {
-            let response = self
-                .agent
-                .delete(self.endpoint("v2/imports/spotify"))
-                .header("Authorization", format!("Bearer {}", session.token))
-                .call()
-                .map_err(|_| ClientError::Unavailable)?;
-            validate_status(response.status().as_u16())?;
-            adapter.disconnect().map_err(provider_error)
+            self.disconnect_provider(session, adapter, provider_error)
         })
     }
 

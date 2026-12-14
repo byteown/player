@@ -79,7 +79,7 @@ async fn restore_session(
 #[tauri::command]
 async fn spotify_status(
     client: State<'_, Arc<Client>>,
-) -> Result<client::SpotifyStatus, ClientError> {
+) -> Result<client::ConnectionStatus, ClientError> {
     request(client, Client::spotify_status).await
 }
 
@@ -111,6 +111,43 @@ async fn spotify_import(client: State<'_, Arc<Client>>) -> Result<(), ClientErro
 #[tauri::command]
 async fn spotify_disconnect(client: State<'_, Arc<Client>>) -> Result<(), ClientError> {
     request(client, Client::spotify_disconnect).await
+}
+
+#[tauri::command]
+async fn youtube_status(
+    client: State<'_, Arc<Client>>,
+) -> Result<client::ConnectionStatus, ClientError> {
+    request(client, Client::youtube_status).await
+}
+
+#[tauri::command]
+async fn youtube_begin(app: AppHandle, client: State<'_, Arc<Client>>) -> Result<(), ClientError> {
+    let url = request(client.clone(), Client::youtube_begin).await?;
+    if app.opener().open_url(url.as_str(), None::<&str>).is_err() {
+        let _ = request(client, Client::youtube_cancel).await;
+        return Err(ClientError::YoutubeUnavailable);
+    }
+    Ok(())
+}
+
+#[tauri::command]
+async fn youtube_finish(client: State<'_, Arc<Client>>) -> Result<bool, ClientError> {
+    request(client, Client::youtube_finish).await
+}
+
+#[tauri::command]
+async fn youtube_cancel(client: State<'_, Arc<Client>>) -> Result<(), ClientError> {
+    request(client, Client::youtube_cancel).await
+}
+
+#[tauri::command]
+async fn youtube_import(client: State<'_, Arc<Client>>) -> Result<(), ClientError> {
+    request(client, Client::youtube_import).await
+}
+
+#[tauri::command]
+async fn youtube_disconnect(client: State<'_, Arc<Client>>) -> Result<(), ClientError> {
+    request(client, Client::youtube_disconnect).await
 }
 
 #[tauri::command]
@@ -153,7 +190,7 @@ async fn play_spotify(
 #[tauri::command]
 async fn yandex_status(
     client: State<'_, Arc<Client>>,
-) -> Result<client::YandexStatus, ClientError> {
+) -> Result<client::ConnectionStatus, ClientError> {
     request(client, Client::yandex_status).await
 }
 
@@ -399,6 +436,12 @@ pub fn run() {
             spotify_cancel,
             spotify_import,
             spotify_disconnect,
+            youtube_status,
+            youtube_begin,
+            youtube_finish,
+            youtube_cancel,
+            youtube_import,
+            youtube_disconnect,
             spotify_embedded_available,
             play_spotify,
             yandex_status,

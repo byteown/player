@@ -31,6 +31,12 @@ const errors = {
   yandex_rate_limited: "Яндекс Музыка временно ограничила запросы. Повтори позже.",
   yandex_conflict: "Библиотека изменилась во время импорта. Обнови её и попробуй снова.",
   spotify_conflict: "Библиотека изменилась во время импорта. Обнови её и попробуй снова.",
+  youtube_configuration: "Настрой OAuth-клиент Google для компьютера.",
+  youtube_disconnected: "YouTube не подключён или вход отменён.",
+  youtube_unavailable: "Не удалось получить данные YouTube. Проверь доступ приложения и сеть.",
+  youtube_rate_limited: "YouTube временно ограничил запросы. Повтори позже.",
+  youtube_incomplete: "Не удалось подтвердить полный список лайков YouTube. Библиотека сохранена без изменений.",
+  youtube_conflict: "Библиотека изменилась во время импорта. Повтори попытку.",
   invalid_track: "Проверь название и ссылку на трек Spotify, Яндекс Музыки или YouTube.",
   unavailable: "Сервер недоступен. Проверь подключение и повтори.",
   too_many_requests: "Слишком много запросов. Повтори через минуту.",
@@ -407,7 +413,8 @@ function bindConnection(prefix, label) {
     reload.hidden = !status.connected;
     disconnect.hidden = !status.configured || !(status.account || status.connected);
     if (!status.configured) {
-      statusText.textContent = "Для подключения нужен Client ID " + label + ".";
+      statusText.textContent = prefix === "youtube" ? errors.youtube_configuration
+        : "Для подключения нужен Client ID " + label + ".";
     } else if (status.account) {
       const time = status.account.last_sync_at;
       const detail = time
@@ -474,12 +481,14 @@ function bindConnection(prefix, label) {
 }
 
 const refreshSpotify = bindConnection("spotify", "Spotify");
+const refreshYoutube = bindConnection("youtube", "YouTube");
 const refreshYandex = bindConnection("yandex", "Яндекс Музыки");
 $("open-connections").addEventListener("click", () => {
   settingsDialog.close();
   connectionsDialog.showModal();
   refreshSpotify();
   refreshYandex();
+  refreshYoutube();
 });
 
 $("signout").addEventListener("click", async () => {

@@ -8,14 +8,15 @@ use std::{
 use crate::outbox::{Outbox, Pending};
 use crate::session_vault::SessionVault;
 
+mod provider;
 mod spotify;
 #[cfg(all(test, windows))]
 mod tests;
 mod yandex;
+mod youtube;
+pub use provider::ConnectionStatus;
 use serde::{Deserialize, Serialize};
-pub use spotify::SpotifyStatus;
 use url::{Host, Url};
-pub use yandex::YandexStatus;
 
 pub use player_library::v1::{Change, Service, Snapshot as Library, Track};
 use player_library::{Settings, Sort, sync, v1::Update};
@@ -112,6 +113,12 @@ pub enum ClientError {
     YandexUnavailable,
     YandexRateLimited,
     YandexConflict,
+    YoutubeConfiguration,
+    YoutubeDisconnected,
+    YoutubeUnavailable,
+    YoutubeRateLimited,
+    YoutubeConflict,
+    YoutubeIncomplete,
     InvalidTrack,
     Unavailable,
     TooManyRequests,
@@ -127,6 +134,7 @@ pub struct Client {
     retry: Mutex<Option<(Instant, u32)>>,
     spotify: Mutex<Option<spotify::Provider>>,
     yandex: Mutex<Option<yandex::Provider>>,
+    youtube: Mutex<Option<youtube::Provider>>,
 }
 
 impl Client {
@@ -164,6 +172,7 @@ impl Client {
             retry: Mutex::new(None),
             spotify: Mutex::new(None),
             yandex: Mutex::new(None),
+            youtube: Mutex::new(None),
         })
     }
 

@@ -1,50 +1,51 @@
-mod oauth;
 #[cfg(feature = "spotify-playback")]
 mod playback;
 #[cfg(test)]
 mod tests;
 
-use std::{
-    num::NonZeroUsize,
-    time::{Duration, SystemTime},
+#[cfg(feature = "spotify-playback")]
+use crate::browser::now;
+use crate::{
+    Catalog, CatalogCapabilities, CredentialStore, Error, LikePage,
+    browser::{Api, BrowserClient},
 };
-
 use player_library::{ConnectionInfo, Metadata, Service, SourceId, Track};
-use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde::Deserialize;
+use std::num::NonZeroUsize;
 use url::Url;
-
-use crate::{Accounts, Authorization, Catalog, CatalogCapabilities, Error, LikePage};
-use oauth::PendingAuth;
-
-const ACCOUNTS: &str = "https://accounts.spotify.com/api/token";
-const API: &str = "https://api.spotify.com/v1";
 const PAGE_LIMIT: usize = 50;
+#[cfg(not(feature = "spotify-playback"))]
+const SCOPES: &str = "user-library-read user-read-private";
+#[cfg(feature = "spotify-playback")]
+const SCOPES: &str = "user-library-read user-read-private streaming";
 
-use crate::CredentialStore;
-
-pub struct Spotify {
-    client_id: String,
-    agent: ureq::Agent,
-    vault: Box<dyn CredentialStore>,
-    session: Option<Session>,
-    pending: Option<PendingAuth>,
-}
-
-#[derive(Deserialize, Serialize)]
-struct Session {
-    client_id: String,
-    access: String,
-    refresh: String,
-    expires_at: u64,
-    connection: ConnectionInfo,
-}
-
-#[derive(Deserialize)]
-struct TokenResponse {
-    access_token: String,
-    refresh_token: Option<String>,
-    expires_in: u64,
-    token_type: String,
+pub struct SpotifyApi;
+pub type Spotify = BrowserClient<SpotifyApi>;
+impl Api for SpotifyApi {
+    const BASE: &'static str = "https://api.spotify.com/v1";
+    const TOKEN: &'static str = "https://accounts.spotify.com/api/token";
+    const AUTHORIZE: &'static str = "https://accounts.spotify.com/authorize";
+    const SERVICE: Service = Service::Spotify;
+    const SCOPE: &'static str = SCOPES;
+    fn profile(client: &Spotify, access: &str) -> Result<ConnectionInfo, Error> {
+        let profile: Profile = client.get_with_access("me", &[], access)?;
+        let name = profile
+            .display_name
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| profile.id.clone());
+        let info = ConnectionInfo {
+            service: Service::Spotify,
+            account_id: profile
+                .account_id
+                .filter(|s| !s.is_empty())
+                .unwrap_or(profile.id),
+            display_name: name,
+            last_sync_at: None,
+        };
+        info.is_valid()
+            .then_some(info)
+            .ok_or(Error::InvalidResponse)
+    }
 }
 
 #[derive(Deserialize)]
@@ -114,220 +115,9 @@ impl Spotify {
         if client_id.len() != 32 || !client_id.bytes().all(|b| b.is_ascii_hexdigit()) {
             return Err(Error::InvalidResponse);
         }
-        let agent = ureq::Agent::config_builder()
-            .max_redirects(0)
-            .timeout_global(Some(Duration::from_secs(8)))
-            .http_status_as_error(false)
-            .build()
-            .into();
-        Ok(Self {
-            client_id: client_id.into(),
-            agent,
-            vault,
-            session: None,
-            pending: None,
-        })
-    }
-
-    fn session(&self) -> Result<&Session, Error> {
-        self.session.as_ref().ok_or(Error::AuthorizationRequired)
-    }
-
-    fn install(&mut self, session: Session) -> Result<(), Error> {
-        let mut bytes = serde_json::to_vec(&session).map_err(|_| Error::InvalidResponse)?;
-        self.vault
-            .store(&mut bytes)
-            .map_err(|_| Error::Unavailable)?;
-        self.session = Some(session);
-        Ok(())
-    }
-
-    fn refresh(&mut self) -> Result<(), Error> {
-        let old = self.session()?;
-        let refresh = old.refresh.clone();
-        let connection = old.connection.clone();
-        let response = self
-            .agent
-            .post(ACCOUNTS)
-            .send_form([
-                ("grant_type", "refresh_token"),
-                ("refresh_token", &refresh),
-                ("client_id", &self.client_id),
-            ])
-            .map_err(|_| Error::Unavailable)?;
-        if response.status().as_u16() == 400 || response.status().as_u16() == 401 {
-            self.disconnect()?;
-            return Err(Error::AuthorizationRequired);
-        }
-        let tokens: TokenResponse = decode(response)?;
-        let renewed = self.materialize(tokens, Some(refresh), connection)?;
-        self.install(renewed)
-    }
-
-    fn materialize(
-        &self,
-        tokens: TokenResponse,
-        old_refresh: Option<String>,
-        connection: ConnectionInfo,
-    ) -> Result<Session, Error> {
-        let refresh = tokens
-            .refresh_token
-            .or(old_refresh)
-            .ok_or(Error::InvalidResponse)?;
-        if !tokens.token_type.eq_ignore_ascii_case("bearer")
-            || !valid_token(&tokens.access_token)
-            || !valid_token(&refresh)
-            || !(60..=86400).contains(&tokens.expires_in)
-        {
-            return Err(Error::InvalidResponse);
-        }
-        Ok(Session {
-            client_id: self.client_id.clone(),
-            access: tokens.access_token,
-            refresh,
-            expires_at: now().saturating_add(tokens.expires_in),
-            connection,
-        })
-    }
-
-    fn get<T: DeserializeOwned>(
-        &mut self,
-        path: &str,
-        params: &[(&str, &str)],
-    ) -> Result<T, Error> {
-        if self.session()?.expires_at <= now().saturating_add(30) {
-            self.refresh()?;
-        }
-        let response = self.get_with_access(path, params, &self.session()?.access);
-        if matches!(response, Err(Error::AuthorizationRequired)) {
-            self.refresh()?;
-            return self.get_with_access(path, params, &self.session()?.access);
-        }
-        response
-    }
-
-    fn get_with_access<T: DeserializeOwned>(
-        &self,
-        path: &str,
-        params: &[(&str, &str)],
-        access: &str,
-    ) -> Result<T, Error> {
-        let response = self
-            .agent
-            .get(format!("{API}/{path}"))
-            .header("Authorization", format!("Bearer {access}"))
-            .query_pairs(params.iter().copied())
-            .call()
-            .map_err(|_| Error::Unavailable)?;
-        decode(response)
-    }
-
-    fn profile(&self, access: &str) -> Result<ConnectionInfo, Error> {
-        let profile: Profile = self.get_with_access("me", &[], access)?;
-        let name = profile
-            .display_name
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or_else(|| profile.id.clone());
-        let info = ConnectionInfo {
-            service: Service::Spotify,
-            account_id: profile
-                .account_id
-                .filter(|s| !s.is_empty())
-                .unwrap_or(profile.id),
-            display_name: name,
-            last_sync_at: None,
-        };
-        info.is_valid()
-            .then_some(info)
-            .ok_or(Error::InvalidResponse)
+        Self::build(client_id, None, vault)
     }
 }
-
-impl Accounts for Spotify {
-    fn service(&self) -> Service {
-        Service::Spotify
-    }
-
-    fn connection(&self) -> Result<Option<ConnectionInfo>, Error> {
-        Ok(self
-            .session
-            .as_ref()
-            .map(|session| session.connection.clone()))
-    }
-
-    fn begin_connect(&mut self) -> Result<Authorization, Error> {
-        let (pending, url) = PendingAuth::start(&self.client_id)?;
-        self.pending = Some(pending);
-        Ok(Authorization::Browser { url })
-    }
-
-    fn finish_connect(&mut self, timeout: Duration) -> Result<ConnectionInfo, Error> {
-        let attempt = self.pending.as_ref().ok_or(Error::AuthorizationRequired)?;
-        let code = match attempt.receive(timeout) {
-            Ok(Some(code)) => code,
-            Ok(None) => return Err(Error::PendingAuthorization),
-            Err(error) => {
-                self.cancel_connect();
-                return Err(error);
-            }
-        };
-        let attempt = self.pending.take().ok_or(Error::AuthorizationRequired)?;
-        let response = self
-            .agent
-            .post(ACCOUNTS)
-            .send_form([
-                ("grant_type", "authorization_code"),
-                ("client_id", &self.client_id),
-                ("code", &code),
-                ("redirect_uri", attempt.redirect.as_str()),
-                ("code_verifier", &attempt.verifier),
-            ])
-            .map_err(|_| Error::Unavailable)?;
-        let tokens: TokenResponse = decode(response)?;
-        if !valid_token(&tokens.access_token) {
-            return Err(Error::InvalidResponse);
-        }
-        let info = self.profile(&tokens.access_token)?;
-        let session = self.materialize(tokens, None, info.clone())?;
-        self.install(session)?;
-        Ok(info)
-    }
-
-    fn cancel_connect(&mut self) {
-        self.pending.take();
-    }
-
-    fn restore(&mut self) -> Result<Option<ConnectionInfo>, Error> {
-        if self.session.is_none() {
-            let Some(bytes) = self.vault.load().map_err(|_| Error::Unavailable)? else {
-                return Ok(None);
-            };
-            let session: Session =
-                serde_json::from_slice(&bytes).map_err(|_| Error::InvalidResponse)?;
-            if session.client_id != self.client_id
-                || !valid_token(&session.access)
-                || !valid_token(&session.refresh)
-                || !session.connection.is_valid()
-                || session.connection.service != Service::Spotify
-            {
-                return Err(Error::AuthorizationRequired);
-            }
-            self.session = Some(session);
-        }
-        if self.session()?.expires_at <= now().saturating_add(30) {
-            self.refresh()?;
-        }
-        Accounts::connection(self)
-    }
-
-    fn disconnect(&mut self) -> Result<(), Error> {
-        self.cancel_connect();
-        self.vault.clear().map_err(|_| Error::Unavailable)?;
-        self.session.take();
-        Ok(())
-    }
-}
-
 impl Catalog for Spotify {
     fn service(&self) -> Service {
         Service::Spotify
@@ -498,34 +288,4 @@ impl SpotifyTrack {
 
 fn valid_id(id: &str) -> bool {
     id.len() == 22 && id.bytes().all(|b| b.is_ascii_alphanumeric())
-}
-fn valid_token(token: &str) -> bool {
-    (1..=4096).contains(&token.len()) && token.bytes().all(|b| b.is_ascii_graphic())
-}
-fn now() -> u64 {
-    SystemTime::UNIX_EPOCH
-        .elapsed()
-        .unwrap_or_default()
-        .as_secs()
-}
-
-fn decode<T: DeserializeOwned>(mut response: ureq::http::Response<ureq::Body>) -> Result<T, Error> {
-    match response.status().as_u16() {
-        200..=299 => response
-            .body_mut()
-            .read_json()
-            .map_err(|_| Error::InvalidResponse),
-        401 | 403 => Err(Error::AuthorizationRequired),
-        404 => Err(Error::TrackUnavailable),
-        429 => Err(Error::RateLimited {
-            retry_after: response
-                .headers()
-                .get("Retry-After")
-                .and_then(|h| h.to_str().ok())
-                .and_then(|h| h.parse::<u64>().ok())
-                .map(Duration::from_secs),
-        }),
-        500..=599 => Err(Error::Unavailable),
-        _ => Err(Error::InvalidResponse),
-    }
 }

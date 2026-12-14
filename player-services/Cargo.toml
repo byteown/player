@@ -6,6 +6,7 @@ license.workspace = true
 
 [features]
 spotify = ["dep:base64", "dep:getrandom", "dep:serde", "dep:serde_json", "dep:sha2", "dep:subtle", "dep:ureq"]
+youtube = ["dep:base64", "dep:getrandom", "dep:serde", "dep:serde_json", "dep:sha2", "dep:subtle", "dep:ureq"]
 spotify-playback = ["spotify", "dep:cpal", "dep:librespot-core", "dep:librespot-playback", "dep:rtrb", "dep:tokio"]
 yandex = ["dep:getrandom", "dep:serde", "dep:serde_json", "dep:ureq"]
 yandex-playback = ["yandex", "dep:md5", "dep:player-core", "dep:quick-xml"]

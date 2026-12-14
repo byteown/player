@@ -1,24 +1,14 @@
 use std::time::Duration;
 
-use player_library::{ConnectionInfo, Service, sync::ProviderImport};
-use player_services::{
-    Accounts, Authorization, Catalog, Error, SyncLimits, read_all_likes, yandex::Yandex,
-};
-use serde::Serialize;
-
-use super::{Client, ClientError, SavedSession, validate_status};
+use super::{Client, ClientError, ConnectionStatus, SavedSession};
 use crate::session_vault::SessionVault;
+#[cfg(feature = "yandex-playback")]
+use player_library::Service;
+use player_services::{Accounts, Authorization, Error, yandex::Yandex};
 
 pub(super) struct Provider {
     scope: String,
     adapter: Yandex,
-}
-
-#[derive(Serialize)]
-pub struct YandexStatus {
-    pub configured: bool,
-    pub connected: bool,
-    pub account: Option<ConnectionInfo>,
 }
 
 impl Client {
@@ -54,45 +44,13 @@ impl Client {
         operation(&session, &mut provider.adapter)
     }
 
-    pub fn yandex_status(&self) -> Result<YandexStatus, ClientError> {
-        let result = self.with_yandex(|session, adapter| {
-            let local = adapter
-                .restore()
-                .or_else(|error| {
-                    if error == Error::AuthorizationRequired {
-                        Ok(None)
-                    } else {
-                        Err(error)
-                    }
-                })
-                .map_err(provider_error)?;
-            let library: player_library::Library =
-                self.read_snapshot("v2/likes", &session.token)?;
-            let synced = library
-                .connections
-                .into_iter()
-                .find(|info| info.service == Service::YandexMusic);
-            let connected = local.is_some();
-            let account = match (local, synced) {
-                (Some(local), Some(synced)) if local.account_id == synced.account_id => {
-                    Some(synced)
-                }
-                (local, synced) => local.or(synced),
-            };
-            Ok(YandexStatus {
-                configured: true,
-                connected,
-                account,
-            })
-        });
-        if matches!(result, Err(ClientError::YandexConfiguration)) {
-            return Ok(YandexStatus {
-                configured: false,
-                connected: false,
-                account: None,
-            });
+    pub fn yandex_status(&self) -> Result<ConnectionStatus, ClientError> {
+        match self
+            .with_yandex(|session, adapter| self.provider_status(session, adapter, provider_error))
+        {
+            Err(ClientError::YandexConfiguration) => Ok(ConnectionStatus::unconfigured()),
+            other => other,
         }
-        result
     }
 
     pub fn yandex_begin(&self) -> Result<(url::Url, String), ClientError> {
@@ -121,42 +79,17 @@ impl Client {
 
     pub fn yandex_import(&self) -> Result<(), ClientError> {
         self.with_yandex(|session, adapter| {
-            adapter
-                .restore()
-                .map_err(provider_error)?
-                .ok_or(ClientError::YandexDisconnected)?;
-            let before = self.read_sync_snapshot(&session.token)?;
-            let snapshot = read_all_likes(adapter as &mut dyn Catalog, SyncLimits::default())
-                .map_err(provider_error)?;
-            let body = ProviderImport {
-                base_revision: before.library.revision,
-                connection: snapshot.connection,
-                tracks: snapshot.tracks,
-            };
-            let response = self
-                .agent
-                .put(self.endpoint("v2/imports"))
-                .header("Authorization", format!("Bearer {}", session.token))
-                .send_json(&body)
-                .map_err(|_| ClientError::Unavailable)?;
-            let status = response.status().as_u16();
-            if status == 409 {
-                return Err(ClientError::YandexConflict);
-            }
-            validate_status(status)
+            self.import_provider(
+                session,
+                adapter,
+                provider_error,
+                ClientError::YandexConflict,
+            )
         })
     }
-
     pub fn yandex_disconnect(&self) -> Result<(), ClientError> {
         self.with_yandex(|session, adapter| {
-            let response = self
-                .agent
-                .delete(self.endpoint("v2/imports/yandex_music"))
-                .header("Authorization", format!("Bearer {}", session.token))
-                .call()
-                .map_err(|_| ClientError::Unavailable)?;
-            validate_status(response.status().as_u16())?;
-            adapter.disconnect().map_err(provider_error)
+            self.disconnect_provider(session, adapter, provider_error)
         })
     }
 

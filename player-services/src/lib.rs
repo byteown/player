@@ -1,11 +1,15 @@
 //! Contracts for service integrations. Blocking operations belong on worker threads.
 
+#[cfg(any(feature = "spotify", feature = "youtube"))]
+mod browser;
 mod catalog;
 mod playback;
 #[cfg(feature = "spotify")]
 pub mod spotify;
 #[cfg(feature = "yandex")]
 pub mod yandex;
+#[cfg(feature = "youtube")]
+pub mod youtube;
 
 pub use catalog::{
     Catalog, CatalogCapabilities, LikePage, LikeSnapshot, SyncLimits, read_all_likes,
