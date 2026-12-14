@@ -281,6 +281,88 @@ async fn send(
 pub(crate) struct TestDatabase(pub(crate) PathBuf);
 
 #[tokio::test]
+async fn full_provider_import_replaces_only_its_own_likes() {
+    let file = TestDatabase(env::temp_dir().join(format!(
+        "player-import-http-{}.sqlite3",
+        auth::new_token().unwrap()
+    )));
+    let mut store = Store::open(&file.0).unwrap();
+    let token = "f".repeat(64);
+    store.create_account("listener", "test-hash").unwrap();
+    store
+        .create_session(1, &auth::token_digest(&token).unwrap())
+        .unwrap();
+    drop(store);
+    let app = file.router();
+    assert_eq!(
+        changes(
+            &app,
+            &token,
+            0,
+            json!([liked("spotify", "own"), liked("youtube", "another")])
+        )
+        .await
+        .0,
+        StatusCode::OK
+    );
+    let remote = |id, service| {
+        json!({"source":{"kind":"remote","service":service,"track_id":id},
+        "metadata":{"title":"Imported","artists":["Artist"],"duration_ms":123000}})
+    };
+    let data = |revision, tracks| {
+        json!({"base_revision":revision,
+        "connection":{"service":"spotify","account_id":"spotify-account","display_name":"Listener","last_sync_at":null},
+        "tracks":tracks})
+    };
+    let put =
+        |body| async { request(&app, Method::PUT, "/v2/imports", Some(&token), Some(body)).await };
+    let first = json!([remote("own", "spotify"), remote("imported", "spotify")]);
+    assert_eq!(
+        put(data(1, first.clone())).await,
+        (StatusCode::OK, json!({"revision":2}))
+    );
+    assert_eq!(
+        put(data(2, first)).await,
+        (StatusCode::OK, json!({"revision":2}))
+    );
+    assert_eq!(
+        put(data(2, json!([remote("wrong", "youtube")]))).await.0,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(put(data(1, json!([]))).await.0, StatusCode::CONFLICT);
+    let (_, kept) = request(&app, Method::GET, "/v2/likes", Some(&token), None).await;
+    assert_eq!(kept["entries"].as_array().unwrap().len(), 3);
+    assert_eq!(
+        put(data(2, json!([]))).await,
+        (StatusCode::OK, json!({"revision":3}))
+    );
+    let (_, kept) = request(&app, Method::GET, "/v2/likes", Some(&token), None).await;
+    assert_eq!(kept["entries"].as_array().unwrap().len(), 2);
+    assert!(
+        kept["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|row| row["own"] == true && row["imported"] == false)
+    );
+    assert_eq!(
+        request(
+            &app,
+            Method::DELETE,
+            "/v2/imports/spotify",
+            Some(&token),
+            None
+        )
+        .await
+        .0,
+        StatusCode::OK
+    );
+    let (_, empty_connection) = request(&app, Method::GET, "/v2/likes", Some(&token), None).await;
+    assert_eq!(empty_connection["connections"], json!([]));
+    assert_eq!(empty_connection["entries"].as_array().unwrap().len(), 2);
+}
+
+#[tokio::test]
 async fn replays_committed_changes_after_lost_reply_and_reopen() {
     let file = TestDatabase(env::temp_dir().join(format!(
         "player-receipt-{}.sqlite3",

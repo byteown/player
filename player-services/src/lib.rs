@@ -2,6 +2,8 @@
 
 mod catalog;
 mod playback;
+#[cfg(feature = "spotify")]
+pub mod spotify;
 
 pub use catalog::{
     Catalog, CatalogCapabilities, LikePage, LikeSnapshot, SyncLimits, read_all_likes,
@@ -20,6 +22,8 @@ pub enum Error {
     Unsupported,
     #[error("service authorization is required")]
     AuthorizationRequired,
+    #[error("waiting for service authorization")]
+    PendingAuthorization,
     #[error("authorization was cancelled")]
     Cancelled,
     #[error("service request failed temporarily")]

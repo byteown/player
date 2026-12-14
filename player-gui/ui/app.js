@@ -7,6 +7,7 @@ const addForm = $("add-form");
 const addDialog = $("add-dialog");
 const guestNotice = $("guest-notice");
 const settingsDialog = $("settings-dialog");
+const connectionsDialog = $("connections-dialog");
 const providers = {
   spotify: "Spotify",
   yandex_music: "Яндекс Музыка",
@@ -20,6 +21,11 @@ const errors = {
   signed_out: "Сессия истекла. Войди снова.",
   session_storage: "Не удалось получить доступ к защищённому хранилищу Windows.",
   account_storage: "Не удалось открыть хранилище изменений. Проверь доступ к папке данных Player.",
+  spotify_configuration: "Укажи Client ID Spotify в настройках запуска Player.",
+  spotify_disconnected: "Spotify не подключён или авторизация прервана.",
+  spotify_unavailable: "Не удалось связаться со Spotify или прочитать библиотеку.",
+  spotify_rate_limited: "Spotify временно ограничил запросы. Повтори позже.",
+  spotify_conflict: "Библиотека изменилась во время импорта. Обнови её и попробуй снова.",
   invalid_track: "Проверь название и ссылку на трек Spotify, Яндекс Музыки или YouTube.",
   unavailable: "Сервер недоступен. Проверь подключение и повтори.",
   too_many_requests: "Слишком много запросов. Повтори через минуту.",
@@ -39,6 +45,11 @@ let busy = true;
 let registering = false;
 let guestMode = false;
 let returningToGuest = false;
+let spotifyEmbedded = false;
+invoke("spotify_embedded_available").then((available) => {
+  spotifyEmbedded = available;
+  if (library) render();
+}).catch(() => {});
 
 function message(id, text = "") {
   const element = $(id);
@@ -61,6 +72,7 @@ function showSignin(text = "", createAccount = false, fromGuest = false) {
   returningToGuest = fromGuest;
   if (addDialog.open) addDialog.close();
   if (settingsDialog.open) settingsDialog.close();
+  if (connectionsDialog.open) connectionsDialog.close();
   $("workspace").hidden = true;
   $("signin").hidden = false;
   $("continue-guest").textContent = fromGuest ? "Вернуться к гостевой библиотеке" : "Пользоваться без аккаунта";
@@ -130,7 +142,11 @@ function setLibrary(newLibrary, changed = false) {
 
 function render() {
   const query = $("search").value.trim().toLocaleLowerCase("ru");
-  const { tracks } = library;
+  const tracks = library.tracks.map((track) => ({ ...track, own: true }));
+  const keys = new Set(tracks.map((track) => `${track.service}/${track.track_id}`));
+  for (const track of library.imported ?? []) {
+    if (!keys.has(`${track.service}/${track.track_id}`)) tracks.push(track);
+  }
   const filtered = tracks.filter((track) => (
     (service === "all" || track.service === service)
     && [track.title, track.artist].some((value) => value.toLocaleLowerCase("ru").includes(query))
@@ -174,11 +190,15 @@ function trackRow(track) {
   title.className = "song";
   title.textContent = track.title;
   const providerName = providers[track.service] ?? track.service;
-  title.setAttribute("aria-label", `Открыть «${track.title}» в ${providerName}`);
+  const embedded = track.service === "spotify" && spotifyEmbedded && !guestMode;
+  title.setAttribute("aria-label", embedded
+    ? `Воспроизвести «${track.title}»`
+    : `Открыть «${track.title}» в ${providerName}`);
   title.addEventListener("click", async () => {
     message("library-message");
     try {
-      await invoke("open_track", { service: track.service, trackId: track.track_id });
+      if (embedded) await playSpotify(track);
+      else await invoke("open_track", { service: track.service, trackId: track.track_id });
     } catch (error) {
       message("library-message", errors[error] ?? errors.unexpected);
     }
@@ -196,13 +216,14 @@ function trackRow(track) {
   remove.type = "button";
   remove.className = "plain remove";
   remove.textContent = "×";
-  remove.title = "Удалить из «Лайкнутых»";
-  remove.setAttribute("aria-label", `Удалить «${track.title}» из лайкнутых`);
+  remove.title = "Снять лайк Player";
+  remove.setAttribute("aria-label", `Снять лайк Player с «${track.title}»`);
   remove.addEventListener("click", () => change("remove_track", {
     service: track.service,
     trackId: track.track_id,
   }, "library-message"));
-  row.insertCell().append(remove);
+  const action = row.insertCell();
+  if (track.own) action.append(remove);
   return row;
 }
 
@@ -353,6 +374,7 @@ $("open-settings").addEventListener("click", () => {
   $("settings-local-note").hidden = !guestMode;
   $("settings-auth").hidden = !guestMode;
   $("signout").hidden = guestMode;
+  $("open-connections").hidden = guestMode;
   settingsDialog.showModal();
 });
 $("settings-signin").addEventListener("click", () => {
@@ -361,6 +383,89 @@ $("settings-signin").addEventListener("click", () => {
 $("settings-register").addEventListener("click", () => {
   if (guestMode && !busy) showSignin("", true, true);
 });
+
+let spotifyBusy = false;
+let spotifyGeneration = 0;
+const spotifyButtons = ["spotify-connect", "spotify-reload", "spotify-disconnect"];
+
+function providerBusy(value) {
+  spotifyBusy = value;
+  for (const id of spotifyButtons) $(id).disabled = value;
+}
+
+async function updateSpotifyStatus() {
+  const status = await invoke("spotify_status");
+  $("spotify-connect").hidden = !status.configured || status.connected;
+  $("spotify-reload").hidden = !status.connected;
+  $("spotify-disconnect").hidden = !status.configured || !(status.account || status.connected);
+  if (!status.configured) {
+    $("spotify-status").textContent = "Для подключения нужен Client ID Spotify.";
+  } else if (status.account) {
+    const time = status.account.last_sync_at;
+    const detail = time
+      ? ` · импорт ${new Date(time * 1000).toLocaleString("ru")}`
+      : " · импорт ещё не завершён";
+    $("spotify-status").textContent = status.account.display_name + detail;
+  } else {
+    $("spotify-status").textContent = "Аккаунт не подключён.";
+  }
+}
+
+async function runSpotify(action) {
+  if (spotifyBusy) return;
+  providerBusy(true);
+  message("spotify-error");
+  try {
+    await action();
+    await updateSpotifyStatus();
+  } catch (error) {
+    $("spotify-status").textContent = "Не удалось обновить состояние подключения.";
+    if (error !== "signed_out") {
+      try { await updateSpotifyStatus(); } catch { /* Keep the original error visible. */ }
+    }
+    message("spotify-error", errors[error] ?? errors.unexpected);
+    if (error === "signed_out") actionError(error, "spotify-error");
+  } finally {
+    providerBusy(false);
+  }
+}
+
+$("open-connections").addEventListener("click", () => {
+  settingsDialog.close();
+  connectionsDialog.showModal();
+  runSpotify(async () => {});
+});
+
+connectionsDialog.addEventListener("close", () => {
+  spotifyGeneration++;
+  invoke("spotify_cancel").catch(() => {});
+});
+
+$("spotify-connect").addEventListener("click", () => runSpotify(async () => {
+  const generation = ++spotifyGeneration;
+  await invoke("spotify_begin");
+  $("spotify-status").textContent = "Подтверди подключение в открытой вкладке Spotify.";
+  while (generation === spotifyGeneration && connectionsDialog.open) {
+    if (await invoke("spotify_finish")) {
+      $("spotify-status").textContent = "Импортируем лайки…";
+      await invoke("spotify_import");
+      await refresh(true);
+      break;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 750));
+  }
+}));
+
+$("spotify-reload").addEventListener("click", () => runSpotify(async () => {
+  $("spotify-status").textContent = "Импортируем лайки…";
+  await invoke("spotify_import");
+  await refresh(true);
+}));
+
+$("spotify-disconnect").addEventListener("click", () => runSpotify(async () => {
+  await invoke("spotify_disconnect");
+  await refresh(true);
+}));
 
 $("signout").addEventListener("click", async () => {
   if (busy || guestMode) return;

@@ -8,9 +8,11 @@ use std::{
 use crate::outbox::{Outbox, Pending};
 use crate::session_vault::SessionVault;
 
+mod spotify;
 #[cfg(all(test, windows))]
 mod tests;
 use serde::{Deserialize, Serialize};
+pub use spotify::SpotifyStatus;
 use url::{Host, Url};
 
 pub use player_library::v1::{Change, Service, Snapshot as Library, Track};
@@ -22,7 +24,7 @@ struct Session {
     expires_at: i64,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 struct SavedSession {
     token: String,
     expires_at: i64,
@@ -58,6 +60,7 @@ pub struct LibraryView {
     #[serde(flatten)]
     pub snapshot: Library,
     pub settings: Settings,
+    pub imported: Vec<Track>,
     pub pending: usize,
     pub offline: bool,
 }
@@ -67,6 +70,7 @@ impl From<Library> for LibraryView {
         Self {
             snapshot,
             settings: Settings::default(),
+            imported: Vec::new(),
             pending: 0,
             offline: false,
         }
@@ -96,6 +100,11 @@ pub enum ClientError {
     SignedOut,
     SessionStorage,
     AccountStorage,
+    SpotifyConfiguration,
+    SpotifyDisconnected,
+    SpotifyUnavailable,
+    SpotifyRateLimited,
+    SpotifyConflict,
     InvalidTrack,
     Unavailable,
     TooManyRequests,
@@ -109,6 +118,7 @@ pub struct Client {
     vault: SessionVault,
     outbox: Option<Outbox>,
     retry: Mutex<Option<(Instant, u32)>>,
+    spotify: Mutex<Option<spotify::Provider>>,
 }
 
 impl Client {
@@ -144,6 +154,7 @@ impl Client {
             session: Mutex::new(None),
             outbox: cache_path.map(Outbox::new),
             retry: Mutex::new(None),
+            spotify: Mutex::new(None),
         })
     }
 
@@ -199,6 +210,7 @@ impl Client {
             LibraryView {
                 snapshot: snapshot.library,
                 settings: snapshot.settings,
+                imported: snapshot.imported,
                 pending,
                 offline: false,
             }
@@ -398,6 +410,7 @@ impl Client {
         Ok(LibraryView {
             snapshot: snapshot.library,
             settings: snapshot.settings,
+            imported: snapshot.imported,
             pending,
             offline,
         })
@@ -476,6 +489,8 @@ impl Client {
         validate_status(response.status().as_u16())?;
         response
             .body_mut()
+            .with_config()
+            .limit(64 * 1024 * 1024)
             .read_json()
             .map_err(|_| ClientError::Unexpected)
     }

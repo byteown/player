@@ -132,7 +132,25 @@
       <button id="settings-signin" class="secondary" type="button">Войти</button>
       <button id="settings-register" class="primary" type="button">Создать аккаунт</button>
     </div>
-    <button id="signout" class="secondary" type="button" aria-label="Выйти из аккаунта" hidden>Выйти</button>
+    <div class="dialog-actions">
+      <button id="open-connections" class="secondary" type="button" hidden>Подключения</button>
+      <button id="signout" class="secondary" type="button" aria-label="Выйти из аккаунта" hidden>Выйти</button>
+    </div>
+  </dialog>
+
+  <dialog id="connections-dialog" aria-labelledby="connections-title">
+    <form method="dialog" class="dialog-header">
+      <h2 id="connections-title">Подключения</h2>
+      <button class="plain" aria-label="Закрыть">×</button>
+    </form>
+    <h3>Spotify</h3>
+    <p id="spotify-status" class="dialog-copy" role="status">Загрузка…</p>
+    <p id="spotify-error" class="form-message" role="alert" hidden></p>
+    <div class="dialog-actions">
+      <button id="spotify-connect" class="primary" type="button" hidden>Подключить</button>
+      <button id="spotify-reload" class="secondary" type="button" hidden>Импортировать лайки</button>
+      <button id="spotify-disconnect" class="secondary" type="button" hidden>Отключить</button>
+    </div>
   </dialog>
 
   <dialog id="add-dialog" aria-labelledby="add-title">
@@ -149,7 +167,7 @@
     </form>
   </dialog>
 
-  <section id="local-player" class="local-player" aria-label="Локальный плеер" hidden>
+  <section id="local-player" class="local-player" aria-label="Плеер" hidden>
     <div class="local-layout">
       <div class="now-playing">
         <span class="now-icon" aria-hidden="true">♪</span>

@@ -77,6 +77,81 @@ async fn restore_session(
 }
 
 #[tauri::command]
+async fn spotify_status(
+    client: State<'_, Arc<Client>>,
+) -> Result<client::SpotifyStatus, ClientError> {
+    request(client, Client::spotify_status).await
+}
+
+#[tauri::command]
+async fn spotify_begin(app: AppHandle, client: State<'_, Arc<Client>>) -> Result<(), ClientError> {
+    let url = request(client.clone(), Client::spotify_begin).await?;
+    if app.opener().open_url(url.as_str(), None::<&str>).is_err() {
+        let _ = request(client, Client::spotify_cancel).await;
+        return Err(ClientError::SpotifyUnavailable);
+    }
+    Ok(())
+}
+
+#[tauri::command]
+async fn spotify_finish(client: State<'_, Arc<Client>>) -> Result<bool, ClientError> {
+    request(client, Client::spotify_finish).await
+}
+
+#[tauri::command]
+async fn spotify_cancel(client: State<'_, Arc<Client>>) -> Result<(), ClientError> {
+    request(client, Client::spotify_cancel).await
+}
+
+#[tauri::command]
+async fn spotify_import(client: State<'_, Arc<Client>>) -> Result<(), ClientError> {
+    request(client, Client::spotify_import).await
+}
+
+#[tauri::command]
+async fn spotify_disconnect(client: State<'_, Arc<Client>>) -> Result<(), ClientError> {
+    request(client, Client::spotify_disconnect).await
+}
+
+#[tauri::command]
+fn spotify_embedded_available() -> bool {
+    cfg!(feature = "spotify-playback")
+}
+
+#[tauri::command]
+async fn play_spotify(
+    player: State<'_, audio::Playback>,
+    client: State<'_, Arc<Client>>,
+    track_id: String,
+    title: String,
+) -> Result<audio::Snapshot, &'static str> {
+    #[cfg(feature = "spotify-playback")]
+    {
+        let client = Arc::clone(client.inner());
+        player
+            .spotify(
+                title,
+                Box::new(move || {
+                    client.spotify_play(&track_id).map_err(|error| {
+            match error {
+                ClientError::SpotifyConfiguration | ClientError::SpotifyDisconnected =>
+                    "Подключи аккаунт Spotify в настройках Player.",
+                ClientError::SpotifyRateLimited => "Spotify временно ограничил запросы.",
+                _ => "Не удалось запустить трек Spotify. Проверь подписку и доступность записи.",
+            }
+        })
+                }),
+            )
+            .await
+    }
+    #[cfg(not(feature = "spotify-playback"))]
+    {
+        let _ = (player, client, track_id, title);
+        Err("В этой сборке встроенный плеер Spotify недоступен.")
+    }
+}
+
+#[tauri::command]
 async fn sign_out(client: State<'_, Arc<Client>>) -> Result<(), ClientError> {
     request(client, Client::sign_out).await
 }
@@ -238,6 +313,14 @@ pub fn run() {
             register_account,
             sign_out,
             restore_session,
+            spotify_status,
+            spotify_begin,
+            spotify_finish,
+            spotify_cancel,
+            spotify_import,
+            spotify_disconnect,
+            spotify_embedded_available,
+            play_spotify,
             guest_active,
             enter_guest,
             leave_guest,

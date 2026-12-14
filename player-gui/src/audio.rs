@@ -6,10 +6,11 @@ use std::{
 };
 
 use player_core::{LibError, Player, Queue};
+use player_services::{PlaybackSession, PlayerEvent, PlayerState};
 use serde::{Deserialize, Serialize};
 use tokio::sync::oneshot;
 
-const WORKER_ERROR: &str = "Локальный плеер недоступен.";
+const WORKER_ERROR: &str = "Плеер недоступен.";
 
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -26,6 +27,8 @@ pub enum Control {
 #[derive(Serialize)]
 pub struct Snapshot {
     title: Option<String>,
+    source: &'static str,
+    state: &'static str,
     paused: bool,
     finished: bool,
     position: f64,
@@ -38,8 +41,16 @@ pub struct Snapshot {
 
 enum Action {
     Open(Vec<PathBuf>),
+    #[cfg(feature = "spotify-playback")]
+    Spotify {
+        title: String,
+        start: StartService,
+    },
     Control(Control),
 }
+
+#[cfg(feature = "spotify-playback")]
+type StartService = Box<dyn FnOnce() -> Result<Box<dyn PlaybackSession>, &'static str> + Send>;
 
 struct Request {
     action: Action,
@@ -72,6 +83,15 @@ impl Playback {
         self.send(Action::Open(paths)).await
     }
 
+    #[cfg(feature = "spotify-playback")]
+    pub async fn spotify(
+        &self,
+        title: String,
+        start: StartService,
+    ) -> Result<Snapshot, &'static str> {
+        self.send(Action::Spotify { title, start }).await
+    }
+
     async fn send(&self, action: Action) -> Result<Snapshot, &'static str> {
         let (reply, result) = oneshot::channel();
         self.0
@@ -88,6 +108,15 @@ struct LocalPlayback {
     finished: bool,
     volume: f32,
     message: Option<String>,
+    service: Option<ServicePlayback>,
+}
+
+struct ServicePlayback {
+    session: Option<Box<dyn PlaybackSession>>,
+    title: String,
+    position: Duration,
+    duration: Option<Duration>,
+    state: PlayerState,
 }
 
 #[derive(Clone, Copy)]
@@ -116,12 +145,15 @@ impl LocalPlayback {
             finished: false,
             volume: 1.0,
             message: None,
+            service: None,
         }
     }
 
     fn run(&mut self, receiver: Receiver<Request>) {
         loop {
-            let request = if self.player.is_some() {
+            let request = if self.player.is_some()
+                || self.service.as_ref().is_some_and(|p| p.session.is_some())
+            {
                 match receiver.recv_timeout(Duration::from_millis(100)) {
                     Ok(request) => Some(request),
                     Err(RecvTimeoutError::Timeout) => None,
@@ -137,6 +169,8 @@ impl LocalPlayback {
             if let Some(request) = request {
                 match request.action {
                     Action::Open(paths) => self.open(paths),
+                    #[cfg(feature = "spotify-playback")]
+                    Action::Spotify { title, start } => self.open_spotify(title, start),
                     Action::Control(control) => self.control(control),
                 }
                 self.advance_finished();
@@ -148,6 +182,7 @@ impl LocalPlayback {
     }
 
     fn open(&mut self, paths: Vec<PathBuf>) {
+        self.close_service();
         self.message = None;
         if self.load(Queue::new(paths), Direction::Current) {
             if let Some(player) = &self.player
@@ -161,6 +196,9 @@ impl LocalPlayback {
     }
 
     fn control(&mut self, control: Control) {
+        if self.service.is_some() && self.service_control(&control) {
+            return;
+        }
         match control {
             Control::Status => {}
             Control::TogglePause => {
@@ -206,6 +244,10 @@ impl LocalPlayback {
     }
 
     fn advance_finished(&mut self) {
+        if self.service.is_some() {
+            self.poll_service();
+            return;
+        }
         if self.player.as_ref().is_some_and(Player::is_finished)
             && !self.load(self.queue.clone(), Direction::Next)
         {
@@ -246,8 +288,36 @@ impl LocalPlayback {
     }
 
     fn snapshot(&self) -> Snapshot {
+        if let Some(service) = &self.service {
+            return Snapshot {
+                title: Some(service.title.clone()),
+                source: "spotify",
+                state: state_label(service.state),
+                paused: service.state == PlayerState::Paused,
+                finished: matches!(
+                    service.state,
+                    PlayerState::Finished | PlayerState::Failed(_)
+                ),
+                position: service.position.as_secs_f64(),
+                duration: service.duration.map(|time| time.as_secs_f64()),
+                volume: self.volume,
+                has_previous: false,
+                has_next: false,
+                message: self.message.clone(),
+            };
+        }
         Snapshot {
             title: self.queue.current_track().map(track_name),
+            source: "local",
+            state: if self.finished {
+                "finished"
+            } else if self.player.as_ref().is_some_and(Player::is_paused) {
+                "paused"
+            } else if self.player.is_some() {
+                "playing"
+            } else {
+                "idle"
+            },
             paused: self.player.as_ref().is_none_or(Player::is_paused),
             finished: self.finished,
             position: self
@@ -262,6 +332,209 @@ impl LocalPlayback {
             has_next: self.queue.has_next_track(),
             message: self.message.clone(),
         }
+    }
+
+    #[cfg(feature = "spotify-playback")]
+    fn open_spotify(&mut self, title: String, start: StartService) {
+        self.close_service();
+        self.player = None;
+        self.queue = Queue::new(Vec::new());
+        self.message = None;
+        self.finished = false;
+        self.duration = None;
+        let session = match start() {
+            Ok(mut session) => {
+                let _ = session.volume(self.volume);
+                Some(session)
+            }
+            Err(error) => {
+                self.message = Some(error.into());
+                None
+            }
+        };
+        let state = if session.is_some() {
+            PlayerState::Loading
+        } else {
+            PlayerState::Failed(player_services::Error::Unavailable)
+        };
+        self.service = Some(ServicePlayback {
+            session,
+            title,
+            position: Duration::ZERO,
+            duration: None,
+            state,
+        });
+    }
+
+    fn close_service(&mut self) {
+        if let Some(mut session) = self.service.take().and_then(|service| service.session) {
+            let _ = session.stop();
+        }
+    }
+
+    fn service_control(&mut self, control: &Control) -> bool {
+        if matches!(control, Control::Close) {
+            self.close_service();
+            return false;
+        }
+        let Some(service) = self.service.as_mut() else {
+            return false;
+        };
+        if let Control::Volume { value } = control
+            && value.is_finite()
+        {
+            self.volume = value.clamp(0.0, 1.0);
+        }
+        let Some(session) = service.session.as_mut() else {
+            return true;
+        };
+        let result = match control {
+            Control::TogglePause
+                if matches!(service.state, PlayerState::Playing | PlayerState::Paused) =>
+            {
+                session.set_paused(service.state == PlayerState::Playing)
+            }
+            Control::Seek { seconds } => Duration::try_from_secs_f64(*seconds)
+                .ok()
+                .map_or(Ok(()), |time| session.seek(time)),
+            Control::Volume { .. } => session.volume(self.volume),
+            _ => Ok(()),
+        };
+        if result.is_err() {
+            self.message = Some("Не удалось выполнить команду Spotify.".into());
+        }
+        true
+    }
+
+    fn poll_service(&mut self) {
+        let Some(service) = self.service.as_mut() else {
+            return;
+        };
+        let Some(session) = &mut service.session else {
+            return;
+        };
+        for _ in 0..32 {
+            match session.next_event(Duration::ZERO) {
+                Ok(Some(PlayerEvent::Position { played, duration })) => {
+                    service.position = played;
+                    service.duration = duration;
+                }
+                Ok(Some(PlayerEvent::State(state))) => {
+                    service.state = state;
+                    if matches!(state, PlayerState::Finished | PlayerState::Failed(_)) {
+                        if let PlayerState::Failed(error) = state {
+                            self.message = Some(spotify_playback_error(error).into());
+                        }
+                        let _ = session.stop();
+                        service.session = None;
+                        break;
+                    }
+                }
+                Ok(None) => break,
+                Err(error) => {
+                    service.state = PlayerState::Failed(error);
+                    self.message = Some(spotify_playback_error(error).into());
+                    let _ = session.stop();
+                    service.session = None;
+                    break;
+                }
+            }
+        }
+    }
+}
+
+fn state_label(state: PlayerState) -> &'static str {
+    match state {
+        PlayerState::Loading => "loading",
+        PlayerState::Playing => "playing",
+        PlayerState::Paused => "paused",
+        PlayerState::Buffering => "buffering",
+        PlayerState::Finished => "finished",
+        PlayerState::Failed(_) => "error",
+    }
+}
+
+fn spotify_playback_error(error: player_services::Error) -> &'static str {
+    match error {
+        player_services::Error::PlaybackDevice => "Не удалось открыть устройство вывода звука.",
+        player_services::Error::TrackUnavailable => {
+            "Этот трек недоступен для воспроизведения в Spotify."
+        }
+        _ => "Воспроизведение Spotify прервалось.",
+    }
+}
+
+#[cfg(all(test, feature = "spotify-playback"))]
+mod service_tests {
+    use super::*;
+    use std::{
+        collections::VecDeque,
+        sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        },
+    };
+
+    struct Fixture {
+        events: VecDeque<PlayerEvent>,
+        stopped: Arc<AtomicUsize>,
+    }
+
+    impl PlaybackSession for Fixture {
+        fn stop(&mut self) -> Result<(), player_services::Error> {
+            self.stopped.fetch_add(1, Ordering::Relaxed);
+            Ok(())
+        }
+        fn volume(&mut self, _level: f32) -> Result<(), player_services::Error> {
+            Ok(())
+        }
+        fn next_event(
+            &mut self,
+            _timeout: Duration,
+        ) -> Result<Option<PlayerEvent>, player_services::Error> {
+            Ok(self.events.pop_front())
+        }
+    }
+
+    #[test]
+    fn service_state_comes_from_events_and_previous_session_is_stopped() {
+        let mut audio = LocalPlayback::new();
+        let stopped = Arc::new(AtomicUsize::new(0));
+        let first = stopped.clone();
+        audio.open_spotify(
+            "First".into(),
+            Box::new(move || {
+                Ok(Box::new(Fixture {
+                    events: VecDeque::from([
+                        PlayerEvent::State(PlayerState::Playing),
+                        PlayerEvent::Position {
+                            played: Duration::from_secs(31),
+                            duration: Some(Duration::from_secs(190)),
+                        },
+                    ]),
+                    stopped: first,
+                }))
+            }),
+        );
+        assert_eq!(audio.snapshot().state, "loading");
+        audio.advance_finished();
+        assert_eq!(audio.snapshot().state, "playing");
+        assert_eq!(audio.snapshot().position, 31.0);
+        let second = stopped.clone();
+        let previous = stopped.clone();
+        audio.open_spotify(
+            "Second".into(),
+            Box::new(move || {
+                assert_eq!(previous.load(Ordering::Relaxed), 1);
+                Ok(Box::new(Fixture {
+                    events: VecDeque::from([PlayerEvent::State(PlayerState::Finished)]),
+                    stopped: second,
+                }))
+            }),
+        );
+        audio.advance_finished();
+        assert!(audio.snapshot().finished);
+        assert_eq!(stopped.load(Ordering::Relaxed), 2);
     }
 }
 

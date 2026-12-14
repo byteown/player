@@ -99,6 +99,7 @@ impl Store {
         Ok(Some(sync::Snapshot {
             library: own_snapshot(&tx, account_id, revision)?,
             settings: read_settings(&tx, account_id)?,
+            imported: liked_tracks(&tx, account_id, true)?,
         }))
     }
 
@@ -136,6 +137,108 @@ impl Store {
             connections,
             settings,
         }))
+    }
+
+    pub fn replace_import(
+        &mut self,
+        digest: &[u8],
+        import: sync::ProviderImport,
+    ) -> Result<Updated> {
+        let tx = self
+            .0
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let Some((account_id, revision)) = session_account(&tx, digest)? else {
+            return Ok(Updated::Unauthorized);
+        };
+        if import.base_revision != revision {
+            return Ok(Updated::Conflict(revision));
+        }
+        let source = import.connection.service.as_str();
+        let incoming: std::collections::HashSet<&str> = import
+            .tracks
+            .iter()
+            .map(|track| track.source.storage_key().1)
+            .collect();
+        let mut changed = tx.execute(
+            "INSERT INTO library_connections (account_id,service,provider_account_id,display_name,last_sync_at)
+             VALUES (?1,?2,?3,?4,unixepoch())
+             ON CONFLICT(account_id,service) DO UPDATE SET provider_account_id = excluded.provider_account_id,
+                display_name = excluded.display_name WHERE library_connections.provider_account_id <> excluded.provider_account_id
+                OR library_connections.display_name <> excluded.display_name",
+            params![account_id, source, import.connection.account_id, import.connection.display_name],
+        )?;
+        tx.execute("UPDATE library_connections SET last_sync_at = unixepoch() WHERE account_id = ?1 AND service = ?2",
+            params![account_id,source])?;
+        {
+            let mut list = tx.prepare("SELECT track_id, own FROM likes WHERE account_id = ?1 AND service = ?2 AND imported = 1")?;
+            let existing = list
+                .query_map(params![account_id, source], |row| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, bool>(1)?))
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            let mut unimport = tx.prepare_cached("UPDATE likes SET imported = 0 WHERE account_id = ?1 AND service = ?2 AND track_id = ?3")?;
+            let mut remove = tx.prepare_cached(
+                "DELETE FROM likes WHERE account_id = ?1 AND service = ?2 AND track_id = ?3",
+            )?;
+            for (id, own) in existing {
+                if !incoming.contains(id.as_str()) {
+                    let statement = if own { &mut unimport } else { &mut remove };
+                    changed += statement.execute(params![account_id, source, id])?;
+                }
+            }
+        }
+        {
+            let mut upsert = tx.prepare_cached(
+                "INSERT INTO likes (account_id,service,track_id,title,artist,metadata,own,imported)
+                 VALUES (?1,?2,?3,?4,?5,?6,0,1)
+                 ON CONFLICT (account_id,service,track_id) DO UPDATE SET title = excluded.title,
+                   artist = excluded.artist, metadata = excluded.metadata, imported = 1
+                 WHERE likes.imported = 0 OR likes.metadata IS NOT excluded.metadata",
+            )?;
+            for track in &import.tracks {
+                let info = &track.metadata;
+                let id = track.source.storage_key().1;
+                changed += upsert.execute(params![
+                    account_id,
+                    source,
+                    id,
+                    info.title,
+                    info.artists.join(", "),
+                    serde_json::to_string(info)?
+                ])?;
+            }
+        }
+        let applied = if changed == 0 {
+            revision
+        } else {
+            bump_revision(&tx, account_id)?
+        };
+        tx.commit()?;
+        Ok(Updated::Applied(applied))
+    }
+
+    pub fn disconnect_service(&mut self, digest: &[u8], service: Service) -> Result<Updated> {
+        let tx = self
+            .0
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let Some((account_id, revision)) = session_account(&tx, digest)? else {
+            return Ok(Updated::Unauthorized);
+        };
+        let scope = params![account_id, service.as_str()];
+        let changed = tx.execute(
+            "DELETE FROM library_connections WHERE account_id = ?1 AND service = ?2", scope,
+        )? + tx.execute(
+            "DELETE FROM likes WHERE account_id = ?1 AND service = ?2 AND imported = 1 AND own = 0", scope,
+        )? + tx.execute(
+            "UPDATE likes SET imported = 0 WHERE account_id = ?1 AND service = ?2 AND imported = 1 AND own = 1", scope,
+        )?;
+        let applied = if changed == 0 {
+            revision
+        } else {
+            bump_revision(&tx, account_id)?
+        };
+        tx.commit()?;
+        Ok(Updated::Applied(applied))
     }
 
     #[cfg(test)]
@@ -226,11 +329,7 @@ impl Store {
 
         let mut applied_revision = revision;
         if changed != 0 {
-            applied_revision = transaction.query_row(
-                "UPDATE accounts SET revision = revision + 1 WHERE id = ?1 RETURNING revision",
-                [account_id],
-                |row| row.get(0),
-            )?;
+            applied_revision = bump_revision(&transaction, account_id)?;
         }
         if let Some((key, hash)) = receipt {
             transaction.execute(
@@ -243,11 +342,29 @@ impl Store {
     }
 }
 
+fn bump_revision(db: &Connection, account_id: i64) -> rusqlite::Result<i64> {
+    db.query_row(
+        "UPDATE accounts SET revision = revision + 1 WHERE id = ?1 RETURNING revision",
+        [account_id],
+        |row| row.get(0),
+    )
+}
+
 fn own_snapshot(transaction: &Connection, account_id: i64, revision: i64) -> Result<Snapshot> {
-    let mut statement = transaction.prepare(
+    Ok(Snapshot {
+        revision,
+        tracks: liked_tracks(transaction, account_id, false)?,
+    })
+}
+
+fn liked_tracks(transaction: &Connection, account_id: i64, imported: bool) -> Result<Vec<Track>> {
+    let mut statement = transaction.prepare(if imported {
         "SELECT service, track_id, title, artist FROM likes
-             WHERE account_id = ?1 AND own = 1 AND service <> 'local' ORDER BY rowid",
-    )?;
+         WHERE account_id = ?1 AND imported = 1 ORDER BY rowid"
+    } else {
+        "SELECT service, track_id, title, artist FROM likes
+         WHERE account_id = ?1 AND own = 1 AND service <> 'local' ORDER BY rowid"
+    })?;
     let mut rows = statement.query([account_id])?;
     let mut tracks = Vec::new();
 
@@ -261,7 +378,7 @@ fn own_snapshot(transaction: &Connection, account_id: i64, revision: i64) -> Res
         });
     }
 
-    Ok(Snapshot { revision, tracks })
+    Ok(tracks)
 }
 
 fn read_settings(db: &Connection, account_id: i64) -> rusqlite::Result<Settings> {

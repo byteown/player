@@ -4,7 +4,23 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[features]
+spotify = ["dep:base64", "dep:getrandom", "dep:serde", "dep:serde_json", "dep:sha2", "dep:subtle", "dep:ureq"]
+spotify-playback = ["spotify", "dep:cpal", "dep:librespot-core", "dep:librespot-playback", "dep:rtrb", "dep:tokio"]
+
 [dependencies]
+base64 = { version = "0.23.1", optional = true }
+cpal = { version = "0.18.2", optional = true }
+getrandom = { version = "0.4.4", optional = true }
+librespot-core = { version = "=0.8.0", default-features = false, features = ["rustls-tls-webpki-roots"], optional = true }
+librespot-playback = { version = "=0.8.0", default-features = false, features = ["rustls-tls-webpki-roots"], optional = true }
 player-library = { path = "../player-library" }
+rtrb = { version = "0.4.1", optional = true }
+serde = { version = "1.0.230", features = ["derive"], optional = true }
+serde_json = { version = "1.0.157", optional = true }
+sha2 = { version = "0.11.3", optional = true }
+subtle = { version = "2.6.1", optional = true }
 thiserror = "2.0.21"
+tokio = { version = "1.54.2", features = ["rt-multi-thread", "time"], optional = true }
+ureq = { version = "3.6.0", features = ["json"], optional = true }
 url = "2.5.9"

@@ -1,0 +1,102 @@
+import assert from "node:assert/strict";
+import {spawn} from "node:child_process";
+import {once} from "node:events";
+import fs from "node:fs/promises";
+import net from "node:net";
+import os from "node:os";
+import path from "node:path";
+if (process.platform !== "win32") throw new Error("Run this smoke test on Windows");
+const dir = await fs.mkdtemp(path.join(os.tmpdir(),"player-webview-smoke-"));
+const sleep = ms => new Promise(resolve => setTimeout(resolve,ms));
+async function freePort(){
+  const s = net.createServer();
+  s.listen(0,"127.0.0.1");
+  await once(s,"listening");
+  const {port} = s.address();
+  await new Promise(resolve => s.close(resolve));
+  return port;
+}
+async function waitFor(fn, timeout = 25000){
+  const deadline=Date.now()+timeout;
+  do {
+    const value=await fn().catch(()=>null);
+    if(value) return value;
+    await sleep(140);
+  } while(Date.now()<deadline);
+  throw new Error("Timed out waiting for fixture");
+}
+const origin = "http://127.0.0.1:" + await freePort();
+const inspect=await freePort();
+const account = {login:"smoke",password:"temporary smoke fixture only"};
+const backend = spawn("target/debug/player-server.exe",["serve"],{
+  env:{...process.env,PLAYER_SERVER_ADDR:new URL(origin).host,PLAYER_SERVER_DB:path.join(dir,"server.sqlite3")},
+  stdio:"ignore", windowsHide:true
+});
+let gui, ws;
+try {
+  await waitFor(async () => (await fetch(origin+"/health")).status===204);
+  const credentials=await fetch(origin+"/v1/accounts",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify(account)});
+  assert.equal(credentials.status,201);
+  const {token}=await credentials.json();
+  const added=await fetch(origin+"/v2/imports",{
+    method:"PUT",headers:{"content-type":"application/json",authorization:"Bearer "+token},
+    body:JSON.stringify({base_revision:0,connection:{service:"spotify",account_id:"smoke-provider",display_name:"Test Spotify"},tracks:[
+      {source:{kind:"remote",service:"spotify",track_id:"abcdef0123456789012345"},metadata:{title:"Zenith",artists:["S"]}},
+      {source:{kind:"remote",service:"spotify",track_id:"abcdef0123456789012346"},metadata:{title:"Amber",artists:["T"]}}]})
+  });
+  assert.equal(added.status,200);
+  const env = {...process.env,
+    PLAYER_GUI_SERVER_URL:origin,PLAYER_GUI_GUEST_DB:path.join(dir,"guest.sqlite3"),
+    PLAYER_GUI_ACCOUNT_DB:path.join(dir,"cache.sqlite3"),PLAYER_GUI_SESSION_NAMESPACE:"desktop-check-"+inspect,
+    WEBVIEW2_USER_DATA_FOLDER:path.join(dir,"profile"),
+    WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS:"--remote-debugging-address=127.0.0.1 --remote-debugging-port="+inspect
+  };
+  delete env.PLAYER_SPOTIFY_CLIENT_ID;
+  gui=spawn("target/debug/player-gui.exe",[],{env,stdio:"ignore"});
+  const tab=await waitFor(async () => (await (await fetch("http://127.0.0.1:"+inspect+"/json/list")).json()).find(x=>x.type==="page"&&x.webSocketDebuggerUrl));
+  ws=new WebSocket(tab.webSocketDebuggerUrl);
+  await once(ws,"open");
+  let next=0;
+  const responses=new Map();
+  ws.addEventListener("message",e=>{
+    const packet=JSON.parse(e.data); const handler=responses.get(packet.id);
+    if (handler) {responses.delete(packet.id); handler(packet);}
+  });
+  async function cdp(method,params={}) {
+    const id=++next;
+    const packet=await new Promise((resolve,reject)=>{
+      const timeout=setTimeout(()=>{responses.delete(id);reject(new Error(`CDP timeout: ${method}`));},5000);
+      responses.set(id,packet=>{clearTimeout(timeout);resolve(packet);});
+      ws.send(JSON.stringify({id,method,params}));
+    });
+    if(packet.error)throw new Error(packet.error.message);
+    return packet.result;
+  }
+  async function evaluate(expression){
+    const value=await cdp("Runtime.evaluate",{expression,returnByValue:true,awaitPromise:true});
+    if(value.exceptionDetails)throw new Error("UI evaluation failed");
+    return value.result.value;
+  }
+  await waitFor(()=>evaluate("document.querySelector('#signin')?.hidden === false"));
+  await evaluate("(()=>{ const f=document.querySelector('#signin-form');f.elements.login.value="+JSON.stringify(account.login)+";f.elements.password.value="+JSON.stringify(account.password)+";f.requestSubmit();return true;})()");
+  await waitFor(()=>evaluate("document.querySelector('#workspace')?.hidden === false && document.querySelectorAll('#tracks .song').length===2"));
+  assert.deepEqual(await evaluate("[...document.querySelectorAll('#tracks .song')].map(e=>e.textContent)"),["Amber","Zenith"]);
+  await evaluate("(()=>{const s=document.querySelector('#library-sort');s.value='oldest';s.dispatchEvent(new Event('change'));return true;})()");
+  await waitFor(()=>evaluate("document.querySelector('#tracks .song')?.textContent==='Zenith'"));
+  await evaluate("document.querySelector('#open-settings').click()");
+  await evaluate("document.querySelector('#open-connections').click()");
+  await waitFor(()=>evaluate("document.querySelector('#spotify-status')?.textContent?.includes('Client ID')"));
+  assert.equal(await evaluate("document.querySelector('#spotify-connect').hidden"),true);
+  await cdp("Emulation.setDeviceMetricsOverride",{width:375,height:720,deviceScaleFactor:1,mobile:false});
+  assert.equal(await evaluate("document.documentElement.scrollWidth <= innerWidth"),true);
+  await evaluate("document.querySelector('#connections-dialog').close()");
+  await evaluate("document.querySelector('#open-settings').click()");
+  await evaluate("document.querySelector('#signout').click()");
+  await waitFor(()=>evaluate("document.querySelector('#signin')?.hidden === false"));
+  console.log("OK WebView2: sign-in, imported tracks, sorting, Spotify settings, narrow viewport, sign-out");
+} finally {
+  ws?.close();
+  gui?.kill();
+  backend.kill();
+  console.log("Fixture files:",dir);
+}

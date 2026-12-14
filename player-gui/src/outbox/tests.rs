@@ -24,6 +24,7 @@ fn isolated_intents_survive_reopen_and_rebase_only_after_conflict() {
             tracks: vec![],
         },
         settings: Default::default(),
+        imported: Vec::new(),
     };
     for scope in [mine, other] {
         cache.save_snapshot(scope, &old).unwrap();

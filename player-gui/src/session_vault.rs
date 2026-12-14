@@ -49,6 +49,18 @@ impl SessionVault {
     }
 }
 
+impl player_services::spotify::Credentials for SessionVault {
+    fn load(&self) -> std::io::Result<Option<Vec<u8>>> {
+        self.read()
+    }
+    fn store(&self, payload: &mut [u8]) -> std::io::Result<()> {
+        self.write(payload)
+    }
+    fn clear(&self) -> std::io::Result<()> {
+        SessionVault::clear(self)
+    }
+}
+
 #[cfg(windows)]
 mod windows {
     use std::{io, ptr, slice};

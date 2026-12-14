@@ -14,11 +14,11 @@ use std::{
 use anyhow::{Context, Result, bail, ensure};
 use axum::{
     Json, Router,
-    extract::{DefaultBodyLimit, State},
+    extract::{DefaultBodyLimit, Path, State},
     http::{HeaderMap, StatusCode, header},
     middleware,
     response::{IntoResponse, Response},
-    routing::{get, post},
+    routing::{delete, get, post, put},
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -128,6 +128,11 @@ fn routes(app: Arc<App>) -> Router {
         .route("/v1/likes", get(snapshot))
         .route("/v2/likes", get(music_library))
         .route("/v2/sync", get(sync_snapshot))
+        .route(
+            "/v2/imports",
+            put(import_library).layer(DefaultBodyLimit::max(64 * 1024 * 1024)),
+        )
+        .route("/v2/imports/{service}", delete(disconnect_service))
         .route(
             "/v2/likes/changes",
             post(sync_likes).layer(DefaultBodyLimit::max(2 * 1024 * 1024)),
@@ -262,6 +267,35 @@ async fn sync_likes(
     apply_update(app, headers, update).await
 }
 
+async fn import_library(
+    State(app): State<Arc<App>>,
+    headers: HeaderMap,
+    Json(import): Json<sync::ProviderImport>,
+) -> Result<Response, ApiError> {
+    let digest = bearer(&headers)?;
+    if !import.is_valid() {
+        return Err((StatusCode::BAD_REQUEST, "Invalid provider snapshot"));
+    }
+    let result = app
+        .database(move |store| store.replace_import(&digest, import))
+        .await?;
+    updated_response(result)
+}
+
+async fn disconnect_service(
+    State(app): State<Arc<App>>,
+    headers: HeaderMap,
+    Path(service): Path<String>,
+) -> Result<Response, ApiError> {
+    let service = player_library::Service::parse(&service)
+        .ok_or((StatusCode::BAD_REQUEST, "Invalid music service"))?;
+    let digest = bearer(&headers)?;
+    let result = app
+        .database(move |store| store.disconnect_service(&digest, service))
+        .await?;
+    updated_response(result)
+}
+
 async fn apply_update(
     app: Arc<App>,
     headers: HeaderMap,
@@ -288,7 +322,7 @@ async fn apply_update(
             Ok((value.to_owned(), Sha256::digest(encoded)))
         })
         .transpose()?;
-    match app
+    let result = app
         .database(move |store| {
             store.sync_update(
                 &digest,
@@ -298,8 +332,12 @@ async fn apply_update(
                     .map(|(key, hash)| (key.as_str(), &hash[..])),
             )
         })
-        .await?
-    {
+        .await?;
+    updated_response(result)
+}
+
+fn updated_response(result: Updated) -> Result<Response, ApiError> {
+    match result {
         Updated::Applied(revision) => Ok(Json(Revision { revision }).into_response()),
         Updated::Conflict(revision) => {
             Ok((StatusCode::CONFLICT, Json(Revision { revision })).into_response())

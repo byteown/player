@@ -27,11 +27,15 @@ function renderPlayback(snapshot, error = "") {
   if ($("local-player").hidden) return;
 
   const stopped = !hasTrack || snapshot.finished;
+  const spotify = snapshot?.source === "spotify";
+  const waiting = snapshot?.state === "loading" || snapshot?.state === "buffering";
   localText($("local-title"), snapshot?.title || "Локальный плеер");
-  localText($("local-status"), stopped ? (hasTrack ? "Очередь завершена" : "") : "Локальный файл");
+  localText($("local-status"), spotify
+    ? (waiting ? "Загрузка Spotify…" : "Spotify")
+    : stopped ? (hasTrack ? "Очередь завершена" : "") : "Локальный файл");
   $("local-prev").disabled = !snapshot?.has_previous;
   $("local-next").disabled = !snapshot?.has_next;
-  localToggle.disabled = !hasTrack;
+  localToggle.disabled = !hasTrack || waiting || (spotify && stopped);
   const canPlay = stopped || snapshot.paused;
   const toggleLabel = canPlay ? "Воспроизвести" : "Пауза";
   localText(localToggle, canPlay ? "▶" : "Ⅱ");
@@ -39,7 +43,7 @@ function renderPlayback(snapshot, error = "") {
   localToggle.title = toggleLabel;
 
   const duration = snapshot?.duration;
-  localSeek.disabled = stopped || !(duration > 0);
+  localSeek.disabled = stopped || waiting || !(duration > 0);
   const position = snapshot?.position || 0;
   if (!localSeek.matches(":active")) {
     localSeek.max = duration > 0 ? duration : 1;
@@ -49,6 +53,20 @@ function renderPlayback(snapshot, error = "") {
   localText($("local-duration"), duration == null ? "—" : localTime(duration));
   if (!localVolume.matches(":active")) localVolume.value = snapshot?.volume ?? 1;
   localVolume.disabled = !hasTrack;
+}
+
+async function playSpotify(track) {
+  const action = ++playbackAction;
+  playbackRequests++;
+  renderPlayback(null, "Подключаем Spotify…");
+  try {
+    const snapshot = await invoke("play_spotify", { trackId: track.track_id, title: track.title });
+    if (action === playbackAction) renderPlayback(snapshot);
+  } catch (error) {
+    if (action === playbackAction) renderPlayback(null, String(error));
+  } finally {
+    playbackRequests--;
+  }
 }
 
 async function controlPlayback(type, value = {}) {

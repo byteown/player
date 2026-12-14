@@ -1,6 +1,28 @@
 use serde::{Deserialize, Serialize};
 
-use crate::{Settings, v1};
+use crate::{ConnectionInfo, Settings, Track, v1};
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProviderImport {
+    pub base_revision: i64,
+    pub connection: ConnectionInfo,
+    pub tracks: Vec<Track>,
+}
+
+impl ProviderImport {
+    pub fn is_valid(&self) -> bool {
+        let mut sources = std::collections::HashSet::new();
+        self.base_revision >= 0
+            && self.connection.is_valid()
+            && self.tracks.len() <= 100_000
+            && self.tracks.iter().all(|track| {
+                track.source.service() == Some(self.connection.service)
+                    && track.is_valid()
+                    && sources.insert(&track.source)
+            })
+    }
+}
 
 /// Editable library view. The expanded recording view shares its revision,
 /// while this projection also serves clients that still render v1 rows.
@@ -10,6 +32,8 @@ pub struct Snapshot {
     pub library: v1::Snapshot,
     #[serde(default)]
     pub settings: Settings,
+    #[serde(default)]
+    pub imported: Vec<v1::Track>,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]

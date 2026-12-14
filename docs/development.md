@@ -58,6 +58,19 @@ cargo run -p player-bin -- "audio.mp3" "next.flac"
 
 ## Spotify, Яндекс Музыка и YouTube
 
+### Подключение Spotify на Windows
+
+В [Spotify Developer Dashboard](https://developer.spotify.com/dashboard) создайте приложение для личного доступа к Web API и зарегистрируйте Redirect URI `http://127.0.0.1:43819/callback`. Player выбирает свободный порт при входе. Для OAuth с PKCE Spotify принимает другой loopback-порт, если остальная часть адреса совпадает. Запустите обновлённый `player-server` и передайте только Client ID в окружение GUI. [Правила redirect URI](https://developer.spotify.com/personal/documentation/web-api/concepts/redirect_uri)
+
+```powershell
+$env:PLAYER_SPOTIFY_CLIENT_ID = 'ID-приложения'
+cargo run --locked -p player-gui
+```
+
+Войдите в аккаунт Player, откройте «Настройки» → «Подключения» и подключите Spotify. После подтверждения доступа в браузере Player импортирует сохранённые треки. Повторный импорт и отключение доступны в том же окне. Отключение убирает импортированные лайки Spotify из аккаунта Player, сохраняя собственные лайки. Windows хранит токен Spotify в Credential Manager отдельно для аккаунта и адреса сервера Player. Полноформатное встроенное воспроизведение Spotify требует отдельной проверки.
+
+Для проверки нативного проигрывателя используйте `cargo run --locked -p player-gui --features spotify-playback` и подключите Spotify в этой сборке. Она запрашивает разрешение `streaming` и использует отдельную запись в Credential Manager. Название трека Spotify запускает воспроизведение через librespot и CPAL внутри Player. Для проверки нужны Spotify Premium, доступное устройство вывода и трек, который разрешён аккаунту. Проверьте паузу, перемотку, громкость, окончание записи и переход на локальный файл.
+
 `--open` принимает одну HTTPS-ссылку на поддерживаемый сервис. Команда передаёт ссылку операционной системе, которая выбирает браузер или приложение. Доступ к контенту определяется аккаунтом и условиями сервиса.
 
 ```sh
