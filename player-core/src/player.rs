@@ -30,6 +30,14 @@ pub struct Player {
     handle: Option<JoinHandle<()>>,
     duration: Option<Duration>,
     decoder_done: Arc<AtomicBool>,
+    output_failed: Arc<AtomicBool>,
+    decoder_failed: Arc<AtomicBool>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PlaybackFailure {
+    Output,
+    Decode,
 }
 impl Drop for Player {
     fn drop(&mut self) {
@@ -46,7 +54,10 @@ impl Player {
     }
 
     pub fn from_track(path: &Path) -> Result<Player, LibError> {
-        let decoder = PartDecoder::open(path)?;
+        Self::from_decoder(PartDecoder::open(path)?)
+    }
+
+    pub fn from_decoder(decoder: PartDecoder) -> Result<Player, LibError> {
         let (device, mut config) = default_output()?;
         config.sample_rate = decoder.sample_rate();
         if !can_map_channels(decoder.channels(), usize::from(config.channels)) {
@@ -95,6 +106,10 @@ impl Player {
         let position = Arc::new(AtomicU64::new(0));
         let position_callback = Arc::clone(&position);
         let position_gen = Arc::clone(&position);
+        let output_failed = Arc::new(AtomicBool::new(false));
+        let output_failed_callback = Arc::clone(&output_failed);
+        let decoder_failed = Arc::new(AtomicBool::new(false));
+        let decoder_failed_worker = Arc::clone(&decoder_failed);
 
         let stream = device
             .build_output_stream(
@@ -137,7 +152,7 @@ impl Player {
                     position_callback.fetch_add(value as u64, Ordering::Relaxed);
                 },
                 move |_| {
-                    // TODO
+                    output_failed_callback.store(true, Ordering::Release);
                 },
                 None,
             )
@@ -170,12 +185,12 @@ impl Player {
                                 return;
                             }
 
-                            let _ = dec.seek(duration);
-
-                            position_gen.store(
-                                (duration.as_secs_f64() * sample_rate as f64) as u64,
-                                Ordering::Relaxed,
-                            );
+                            if dec.seek(duration).is_ok() {
+                                position_gen.store(
+                                    (duration.as_secs_f64() * sample_rate as f64) as u64,
+                                    Ordering::Relaxed,
+                                );
+                            }
                         }
                         DecoderCommand::Seek(_) => {}
                         DecoderCommand::Load(part_decoder) => {
@@ -189,6 +204,7 @@ impl Player {
                             }
 
                             decoder_gen = Some(part_decoder);
+                            decoder_failed_worker.store(false, Ordering::Release);
 
                             position_gen.store(0, Ordering::Relaxed);
                         }
@@ -223,7 +239,10 @@ impl Player {
                             }
                         }
                     }
-                    Some(Ok(None) | Err(_)) | None => {
+                    terminal => {
+                        if matches!(terminal, Some(Err(_))) {
+                            decoder_failed_worker.store(true, Ordering::Release);
+                        }
                         decoder_done_gen.store(true, Ordering::Release);
 
                         loop {
@@ -254,10 +273,22 @@ impl Player {
             handle: Some(generator_handle),
             duration: None,
             decoder_done,
+            output_failed,
+            decoder_failed,
         })
     }
     pub fn is_finished(&self) -> bool {
         self.finished.load(Ordering::Relaxed)
+    }
+
+    pub fn failure(&self) -> Option<PlaybackFailure> {
+        if self.output_failed.load(Ordering::Acquire) {
+            Some(PlaybackFailure::Output)
+        } else if self.decoder_failed.load(Ordering::Acquire) {
+            Some(PlaybackFailure::Decode)
+        } else {
+            None
+        }
     }
     pub fn volume(&self) -> f32 {
         f32::from_bits(self.volume.load(Ordering::Relaxed))

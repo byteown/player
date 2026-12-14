@@ -7,7 +7,7 @@ mod track_info;
 pub use track_info::get_track_info;
 
 pub use error::LibError;
-pub use player::Player;
+pub use player::{PlaybackFailure, Player};
 pub use queue::Queue;
 pub use track_decode::DecodedTrack;
 pub use track_decode::PartDecoder;

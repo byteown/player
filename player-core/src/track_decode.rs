@@ -1,10 +1,10 @@
-use std::{ffi::OsStr, path::Path, time::Duration};
+use std::{io::Read, path::Path, time::Duration};
 
 use symphonia::{
     core::{
         codecs::audio::AudioDecoder,
         formats::{FormatOptions, FormatReader, SeekMode, SeekTo, Track, TrackType, probe::Hint},
-        io::MediaSourceStream,
+        io::{MediaSource, MediaSourceStream, ReadOnlySource},
         meta::MetadataOptions,
         units::Time,
     },
@@ -31,8 +31,20 @@ pub struct PartDecoder {
 
 impl PartDecoder {
     pub fn open(path: &Path) -> Result<Self, LibError> {
-        let reader = get_format_reader(path)?;
+        Self::from_format(get_format_reader(path)?)
+    }
 
+    /// Decode from an already authorized sequential stream. The caller sets
+    /// input limits, cancellation and read timeouts for the transport.
+    pub fn from_reader(
+        reader: impl Read + Send + Sync + 'static,
+        extension: Option<&str>,
+    ) -> Result<Self, LibError> {
+        let reader = probe(Box::new(ReadOnlySource::new(reader)), extension)?;
+        Self::from_format(reader)
+    }
+
+    fn from_format(reader: Box<dyn FormatReader>) -> Result<Self, LibError> {
         let track = reader
             .default_track(TrackType::Audio)
             .ok_or(LibError::NoAudioTrack)?;
@@ -127,17 +139,21 @@ impl PartDecoder {
 }
 
 pub(crate) fn get_format_reader(path: &Path) -> Result<Box<dyn FormatReader>, LibError> {
+    let src = std::fs::File::open(path).map_err(LibError::FileOpen)?;
+    probe(Box::new(src), path.extension().and_then(|ext| ext.to_str()))
+}
+
+fn probe(
+    src: Box<dyn MediaSource>,
+    extension: Option<&str>,
+) -> Result<Box<dyn FormatReader>, LibError> {
     let meta_opts = MetadataOptions::default();
     let fmt_opts = FormatOptions::default();
 
-    let src = std::fs::File::open(path).map_err(LibError::FileOpen)?;
-
-    let mss = MediaSourceStream::new(Box::new(src), Default::default());
+    let mss = MediaSourceStream::new(src, Default::default());
 
     let mut hint = Hint::new();
-    let extension: Option<&OsStr> = path.extension();
-    let extension_text: Option<&str> = extension.and_then(|e| e.to_str());
-    if let Some(ext) = extension_text {
+    if let Some(ext) = extension {
         hint.with_extension(ext);
     }
 
