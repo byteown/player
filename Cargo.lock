@@ -2883,6 +2883,7 @@ name = "player-gui"
 version = "0.1.0"
 dependencies = [
  "player-core",
+ "player-library",
  "rusqlite",
  "serde",
  "tauri",
@@ -2895,6 +2896,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "player-library"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "player-server"
 version = "0.1.0"
 dependencies = [
@@ -2903,6 +2912,7 @@ dependencies = [
  "axum",
  "getrandom 0.4.4",
  "hex",
+ "player-library",
  "rpassword",
  "rusqlite",
  "serde",

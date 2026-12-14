@@ -63,6 +63,9 @@ impl Guest {
     }
 
     pub fn change(&self, base_revision: i64, change: Change) -> Result<Changed, ClientError> {
+        if base_revision < 0 || !change.is_valid() {
+            return Err(ClientError::InvalidTrack);
+        }
         self.with_db(|db| {
             let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
             if revision(&tx)? != base_revision {
@@ -153,7 +156,7 @@ fn read_library(db: &Connection) -> Result<Library, ClientError> {
     while let Some(row) = rows.next()? {
         let service: String = row.get(0)?;
         tracks.push(Track {
-            service: Service::from_str(&service).ok_or(ClientError::GuestUnavailable)?,
+            service: Service::parse(&service).ok_or(ClientError::GuestUnavailable)?,
             track_id: row.get(1)?,
             title: row.get(2)?,
             artist: row.get(3)?,

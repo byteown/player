@@ -16,6 +16,7 @@ tauri-build = "2"
 
 [dependencies]
 player-core = {path = "../player-core"}
+player-library = { path = "../player-library" }
 rusqlite = { version = "0.44.0", features = ["bundled"] }
 serde = { version = "1.0.230", features = ["derive"] }
 tauri = "2"

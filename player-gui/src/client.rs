@@ -3,54 +3,8 @@ use std::{net::IpAddr, sync::Mutex, time::Duration};
 use serde::{Deserialize, Serialize};
 use url::{Host, Url};
 
-#[derive(Debug, Deserialize, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Service {
-    Spotify,
-    YandexMusic,
-    #[serde(rename = "youtube")]
-    YouTube,
-}
-
-impl Service {
-    pub fn as_str(&self) -> &'static str {
-        match self {
-            Self::Spotify => "spotify",
-            Self::YandexMusic => "yandex_music",
-            Self::YouTube => "youtube",
-        }
-    }
-
-    pub fn from_str(value: &str) -> Option<Self> {
-        match value {
-            "spotify" => Some(Self::Spotify),
-            "yandex_music" => Some(Self::YandexMusic),
-            "youtube" => Some(Self::YouTube),
-            _ => None,
-        }
-    }
-}
-
-#[derive(Deserialize, Serialize)]
-pub struct Track {
-    pub service: Service,
-    pub track_id: String,
-    pub title: String,
-    pub artist: String,
-}
-
-#[derive(Deserialize, Serialize)]
-pub struct Library {
-    pub revision: i64,
-    pub tracks: Vec<Track>,
-}
-
-#[derive(Serialize)]
-#[serde(tag = "op", rename_all = "snake_case")]
-pub enum Change {
-    Like { track: Track },
-    Unlike { service: Service, track_id: String },
-}
+use player_library::v1::Update;
+pub use player_library::v1::{Change, Service, Snapshot as Library, Track};
 
 #[derive(Deserialize)]
 struct Session {
@@ -61,12 +15,6 @@ struct Session {
 struct Credentials {
     login: String,
     password: String,
-}
-
-#[derive(Serialize)]
-struct ChangeRequest {
-    base_revision: i64,
-    changes: [Change; 1],
 }
 
 #[derive(Serialize)]
@@ -187,14 +135,18 @@ impl Client {
     pub fn change(&self, base_revision: i64, change: Change) -> Result<Changed, ClientError> {
         let current = self.session.lock().map_err(|_| ClientError::Unexpected)?;
         let session = current.as_ref().ok_or(ClientError::SignedOut)?;
+        let update = Update {
+            base_revision,
+            changes: vec![change],
+        };
+        if !update.is_valid() {
+            return Err(ClientError::InvalidTrack);
+        }
         let response = self
             .agent
             .post(self.endpoint("v1/likes/changes"))
             .header("Authorization", format!("Bearer {}", session.token))
-            .send_json(&ChangeRequest {
-                base_revision,
-                changes: [change],
-            })
+            .send_json(&update)
             .map_err(|_| ClientError::Unavailable)?;
         let status = response.status().as_u16();
         let conflict = status == 409;

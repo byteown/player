@@ -1,5 +1,4 @@
 mod auth;
-mod library;
 mod store;
 
 #[cfg(test)]
@@ -27,10 +26,8 @@ use tokio::{
     sync::{OwnedSemaphorePermit, Semaphore},
 };
 
-use crate::{
-    library::{Snapshot, Update},
-    store::{Store, Updated},
-};
+use crate::store::{Store, Updated};
+use player_library::v1::{Snapshot, Update};
 
 struct App {
     store: Mutex<Store>,

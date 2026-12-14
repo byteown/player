@@ -3,7 +3,7 @@ use std::{path::Path, time::Duration};
 use anyhow::{Context, Result};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 
-use crate::library::{Change, Service, Snapshot, Track, Update};
+use player_library::v1::{Change, Service, Snapshot, Track, Update};
 
 const SESSION_LIFETIME_SECONDS: i64 = 30 * 24 * 60 * 60;
 
@@ -107,7 +107,7 @@ impl Store {
         while let Some(row) = rows.next()? {
             let service: String = row.get(0)?;
             tracks.push(Track {
-                service: Service::from_str(&service).context("Invalid stored music service")?,
+                service: Service::parse(&service).context("Invalid stored music service")?,
                 track_id: row.get(1)?,
                 title: row.get(2)?,
                 artist: row.get(3)?,
