@@ -138,6 +138,19 @@ async fn synchronizes_two_devices_and_isolates_accounts() {
     );
     let before_restart = library(&app, &desktop).await;
     assert_eq!(before_restart["tracks"].as_array().unwrap().len(), 2);
+    let (status, expanded) = request(&app, Method::GET, "/v2/likes", Some(&desktop), None).await;
+    assert_eq!(status, StatusCode::OK);
+    let expanded: player_library::Library = serde_json::from_value(expanded).unwrap();
+    assert!(expanded.is_valid());
+    assert_eq!(expanded.revision, 2);
+    assert_eq!(expanded.entries.len(), 2);
+    let (status, isolated) = request(&app, Method::GET, "/v2/likes", Some(&other), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(isolated["entries"], json!([]));
+    assert_eq!(
+        request(&app, Method::GET, "/v2/likes", None, None).await.0,
+        StatusCode::UNAUTHORIZED
+    );
     assert_eq!(
         library(&app, &other).await,
         json!({ "revision": 0, "tracks": [] })
@@ -251,7 +264,7 @@ async fn request(
     (status, serde_json::from_slice(&body).unwrap_or(Value::Null))
 }
 
-struct TestDatabase(PathBuf);
+pub(crate) struct TestDatabase(pub(crate) PathBuf);
 
 impl TestDatabase {
     fn router(&self) -> Router {

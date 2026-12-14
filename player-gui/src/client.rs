@@ -132,6 +132,12 @@ impl Client {
         self.read_library(&session.token)
     }
 
+    pub fn music_library(&self) -> Result<player_library::Library, ClientError> {
+        let current = self.session.lock().map_err(|_| ClientError::Unexpected)?;
+        let session = current.as_ref().ok_or(ClientError::SignedOut)?;
+        self.read_snapshot("v2/likes", &session.token)
+    }
+
     pub fn change(&self, base_revision: i64, change: Change) -> Result<Changed, ClientError> {
         let current = self.session.lock().map_err(|_| ClientError::Unexpected)?;
         let session = current.as_ref().ok_or(ClientError::SignedOut)?;
@@ -162,9 +168,17 @@ impl Client {
     }
 
     fn read_library(&self, token: &str) -> Result<Library, ClientError> {
+        self.read_snapshot("v1/likes", token)
+    }
+
+    fn read_snapshot<T: serde::de::DeserializeOwned>(
+        &self,
+        route: &str,
+        token: &str,
+    ) -> Result<T, ClientError> {
         let mut response = self
             .agent
-            .get(self.endpoint("v1/likes"))
+            .get(self.endpoint(route))
             .header("Authorization", format!("Bearer {token}"))
             .call()
             .map_err(|_| ClientError::Unavailable)?;

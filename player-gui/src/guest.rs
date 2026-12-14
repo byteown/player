@@ -1,5 +1,6 @@
 use std::{path::PathBuf, sync::Mutex, time::Duration};
 
+use player_library::sqlite::{read_entry, read_json};
 use rusqlite::{Connection, TransactionBehavior, params};
 
 use crate::client::{Change, Changed, ClientError, Library, Service, Track};
@@ -62,6 +63,31 @@ impl Guest {
         })
     }
 
+    pub fn music_library(&self) -> Result<player_library::Library, ClientError> {
+        self.with_db(|db| {
+            let tx = db.transaction()?;
+            let revision = revision(&tx)?;
+            let entries = tx
+                .prepare(
+                    "SELECT service, track_id, title, artist, metadata, own, imported
+                 FROM guest_tracks ORDER BY rowid",
+                )?
+                .query_map([], read_entry)?
+                .collect::<rusqlite::Result<_>>()?;
+            let settings = tx.query_row(
+                "SELECT preferences FROM guest_settings WHERE id = 1",
+                [],
+                |row| read_json(0, &row.get::<_, String>(0)?),
+            )?;
+            Ok(player_library::Library {
+                revision,
+                entries,
+                settings,
+                connections: vec![],
+            })
+        })
+    }
+
     pub fn change(&self, base_revision: i64, change: Change) -> Result<Changed, ClientError> {
         if base_revision < 0 || !change.is_valid() {
             return Err(ClientError::InvalidTrack);
@@ -76,7 +102,8 @@ impl Guest {
                     "INSERT INTO guest_tracks (service, track_id, title, artist)
                      VALUES (?1, ?2, ?3, ?4)
                      ON CONFLICT(service, track_id) DO UPDATE SET title = excluded.title, artist = excluded.artist
-                     WHERE guest_tracks.title != excluded.title OR guest_tracks.artist != excluded.artist",
+                     WHERE guest_tracks.metadata IS NULL AND
+                        (guest_tracks.title != excluded.title OR guest_tracks.artist != excluded.artist)",
                     params![track.service.as_str(), track.track_id, track.title, track.artist],
                 )?,
                 Change::Unlike { service, track_id } => tx.execute(
@@ -108,23 +135,14 @@ impl Guest {
                     ClientError::GuestUnavailable
                 })?;
             }
-            let db = Connection::open(&self.path)?;
+            let mut db = Connection::open(&self.path)?;
             db.busy_timeout(Duration::from_secs(2))?;
-            db.execute_batch(
-                "CREATE TABLE IF NOT EXISTS guest_settings (
-                     id INTEGER PRIMARY KEY CHECK(id = 1),
-                     active INTEGER NOT NULL DEFAULT 0,
-                     acknowledged INTEGER NOT NULL DEFAULT 0,
-                     revision INTEGER NOT NULL DEFAULT 0
-                 );
-                 INSERT OR IGNORE INTO guest_settings (id) VALUES (1);
-                 CREATE TABLE IF NOT EXISTS guest_tracks (
-                     service TEXT NOT NULL,
-                     track_id TEXT NOT NULL,
-                     title TEXT NOT NULL,
-                     artist TEXT NOT NULL,
-                     PRIMARY KEY (service, track_id)
-                 );",
+            player_library::sqlite::migrate(
+                &mut db,
+                &[
+                    include_str!("schema/001_original.sql"),
+                    include_str!("schema/002_library.sql"),
+                ],
             )?;
             *connection = Some(db);
         }
@@ -150,7 +168,7 @@ fn revision(db: &Connection) -> Result<i64, rusqlite::Error> {
 fn read_library(db: &Connection) -> Result<Library, ClientError> {
     let revision = revision(db)?;
     let mut statement =
-        db.prepare("SELECT service, track_id, title, artist FROM guest_tracks ORDER BY rowid")?;
+        db.prepare("SELECT service, track_id, title, artist FROM guest_tracks WHERE service <> 'local' ORDER BY rowid")?;
     let mut rows = statement.query([])?;
     let mut tracks = Vec::new();
     while let Some(row) = rows.next()? {
@@ -170,6 +188,48 @@ mod tests {
     use std::time::{SystemTime, UNIX_EPOCH};
 
     use super::*;
+
+    #[test]
+    fn opens_legacy_guest_database_without_losing_revision_or_order() {
+        let timestamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let path = std::env::temp_dir().join(format!(
+            "player-guest-migrate-{}-{timestamp}.sqlite3",
+            std::process::id()
+        ));
+        {
+            let db = Connection::open(&path).unwrap();
+            db.execute_batch(include_str!("schema/001_original.sql"))
+                .unwrap();
+            db.execute_batch(
+                "UPDATE guest_settings SET active = 1, acknowledged = 1, revision = 5;
+                 INSERT INTO guest_tracks VALUES ('youtube', 'abc', 'First', '');
+                 INSERT INTO guest_tracks VALUES ('spotify', 'def', 'Second', 'Artist');",
+            )
+            .unwrap();
+        }
+        for _ in 0..2 {
+            let guest = Guest::new(path.clone());
+            assert!(guest.active().unwrap());
+            let old = guest.enter(false).unwrap();
+            let library = guest.music_library().unwrap();
+            assert!(library.is_valid());
+            assert_eq!(library.revision, 5);
+            assert_eq!(old.tracks.len(), 2);
+            assert_eq!(
+                library
+                    .entries
+                    .iter()
+                    .map(|e| e.track.metadata.title.as_str())
+                    .collect::<Vec<_>>(),
+                ["First", "Second"]
+            );
+            assert!(library.entries.iter().all(|e| e.own && !e.imported));
+        }
+        std::fs::remove_file(path).unwrap();
+    }
 
     #[test]
     fn remembers_guest_confirmation_and_keeps_guest_tracks_after_switching_modes() {

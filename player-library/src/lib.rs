@@ -2,6 +2,8 @@
 
 mod matching;
 mod model;
+#[cfg(feature = "sqlite")]
+pub mod sqlite;
 pub mod v1;
 
 pub use matching::{Recording, group_recordings, same_recording};

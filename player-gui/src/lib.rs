@@ -104,6 +104,19 @@ async fn library(
 }
 
 #[tauri::command]
+async fn music_library(
+    client: State<'_, Arc<Client>>,
+    guest: State<'_, Arc<Guest>>,
+    local: bool,
+) -> Result<player_library::Library, ClientError> {
+    if local {
+        request(guest, Guest::music_library).await
+    } else {
+        request(client, Client::music_library).await
+    }
+}
+
+#[tauri::command]
 async fn add_track(
     client: State<'_, Arc<Client>>,
     guest: State<'_, Arc<Guest>>,
@@ -196,6 +209,7 @@ pub fn run() {
             enter_guest,
             leave_guest,
             library,
+            music_library,
             add_track,
             remove_track,
             open_track,

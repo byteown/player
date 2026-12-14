@@ -122,6 +122,7 @@ fn routes(app: Arc<App>) -> Router {
                 .layer(DefaultBodyLimit::max(4 * 1024)),
         )
         .route("/v1/likes", get(snapshot))
+        .route("/v2/likes", get(music_library))
         .route(
             "/v1/likes/changes",
             post(update_likes).layer(DefaultBodyLimit::max(2 * 1024 * 1024)),
@@ -209,6 +210,17 @@ async fn snapshot(
 ) -> Result<Json<Snapshot>, ApiError> {
     let digest = bearer(&headers)?;
     app.database(move |store| store.snapshot(&digest))
+        .await?
+        .map(Json)
+        .ok_or(UNAUTHORIZED)
+}
+
+async fn music_library(
+    State(app): State<Arc<App>>,
+    headers: HeaderMap,
+) -> Result<Json<player_library::Library>, ApiError> {
+    let digest = bearer(&headers)?;
+    app.database(move |store| store.library(&digest))
         .await?
         .map(Json)
         .ok_or(UNAUTHORIZED)
