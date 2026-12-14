@@ -6,6 +6,7 @@
   <meta name="color-scheme" content="dark">
   <title>Player</title>
   <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="theme.css">
   <script src="app.js" defer></script>
   <script src="recordings.js" defer></script>
   <script src="youtube.js" defer></script>
@@ -15,6 +16,7 @@
   <script src="media-keys.js" defer></script>
   <script src="flow-model.js" defer></script>
   <script src="flow.js" defer></script>
+  <script src="panel.js" defer></script>
   <script src="playback.js" defer></script>
 </head>
 <body>
@@ -49,8 +51,10 @@
     <aside class="sidebar">
       <div class="brand"><span class="brand-mark" aria-hidden="true"></span>Player</div>
       <nav aria-label="Библиотека">
-        <span class="nav-item" aria-current="page"><span aria-hidden="true">♥</span> Лайкнутые</span>
-        <button class="plain open-audio" type="button">Открыть файлы</button>
+        <span class="nav-item" data-icon="heart" aria-current="page">Лайкнутые</span>
+        <button id="open-queue" class="plain" data-icon="queue" aria-label="Очередь" title="Очередь" type="button"><span class="nav-text">Очередь</span><span id="queue-size">0</span></button>
+        <button class="plain open-audio" data-icon="file" aria-label="Открыть файлы" title="Открыть файлы" type="button"><span class="nav-text">Файлы</span></button>
+        <button id="nav-connections" class="plain" data-icon="plug" aria-label="Подключения" title="Подключения" type="button"><span class="nav-text">Подключения</span></button>
       </nav>
       <div class="account">
         <span id="avatar" class="avatar" aria-hidden="true"></span>
@@ -63,9 +67,8 @@
       <header class="topbar">
         <span>Библиотека</span>
         <div class="sync">
-          <button class="secondary compact open-audio mobile-open" type="button">Открыть файлы</button>
           <span id="sync-state" class="sync-state" role="status">Синхронизировано</span>
-          <button id="refresh" class="secondary compact" type="button">Обновить</button>
+          <button id="refresh" class="plain" data-icon="refresh" aria-label="Обновить" title="Обновить" type="button"></button>
         </div>
       </header>
 
@@ -76,12 +79,12 @@
             <h1 id="playlist-title">Лайкнутые</h1>
             <p id="track-count" class="muted"></p>
           </div>
-          <button id="show-add" class="primary" type="button"><span aria-hidden="true">+</span> Добавить трек</button>
+          <button id="show-add" class="secondary" data-icon="add" title="Добавить трек" aria-label="Добавить трек" type="button"><span class="add-label">Добавить трек</span></button>
         </div>
 
         <div class="listening-modes">
-          <button id="listen-liked" class="primary" type="button">Слушать лайкнутые</button>
-          <button id="start-flow" class="secondary" type="button">Поток по лайкнутым</button>
+          <button id="listen-liked" data-icon="play" class="primary" type="button">Слушать лайкнутые</button>
+          <button id="start-flow" data-icon="wave" class="secondary" type="button">Поток по лайкнутым</button>
           <label class="library-sort">
             <span class="visually-hidden">Подбор музыки в потоке</span>
             <select id="flow-mode">
@@ -89,7 +92,7 @@
               <option value="explore">Больше открытий</option>
             </select>
           </label>
-          <button id="open-queue" class="secondary compact" type="button">Очередь · <span id="queue-size">0</span></button>
+
         </div>
         <div class="filters">
           <label class="search">
@@ -132,6 +135,15 @@
       </section>
     </main>
   </div>
+
+  <dialog id="track-options" aria-labelledby="options-title">
+    <form method="dialog" class="dialog-header">
+      <h2 id="options-title"></h2>
+      <button class="plain" aria-label="Закрыть">×</button>
+    </form>
+    <button id="insert-next" class="plain option" type="button">Воспроизвести следующим</button>
+    <button id="visibility" class="plain option" type="button">Скрыть на этом устройстве</button>
+  </dialog>
 
   <dialog id="queue-dialog" aria-labelledby="queue-title">
     <form method="dialog" class="dialog-header">
@@ -184,6 +196,7 @@
       <button class="plain" aria-label="Закрыть">×</button>
     </form>
     <h3>Spotify</h3>
+    <p id="spotify-features" class="features"></p>
     <p id="spotify-status" class="dialog-copy" role="status">Загрузка…</p>
     <p id="spotify-error" class="form-message" role="alert" hidden></p>
     <div class="dialog-actions">
@@ -192,6 +205,7 @@
       <button id="spotify-disconnect" class="secondary" type="button" hidden>Отключить</button>
     </div>
     <h3>Яндекс Музыка</h3>
+    <p id="yandex-features" class="features"></p>
     <p id="yandex-status" class="dialog-copy" role="status">Загрузка…</p>
     <p id="yandex-error" class="form-message" role="alert" hidden></p>
     <div class="dialog-actions">
@@ -201,6 +215,7 @@
     </div>
     <h3>YouTube</h3>
     <p class="dialog-copy">Импорт понравившихся видео из категории «Музыка». Список может отличаться от YouTube Music.</p>
+    <p id="youtube-features" class="features"></p>
     <p id="youtube-status" class="dialog-copy" role="status">Загрузка…</p>
     <p id="youtube-error" class="form-message" role="alert" hidden></p>
     <div class="dialog-actions">
@@ -233,27 +248,31 @@
     </div>
     <div class="local-layout">
       <div class="now-playing">
-        <span class="now-icon" aria-hidden="true">♪</span>
+        <img id="playing-cover" src="artwork.svg" alt="" referrerpolicy="no-referrer">
         <div>
           <strong id="local-title"></strong>
+          <span id="playing-artist" class="muted"></span>
           <span id="local-status" class="muted"></span>
         </div>
+        <button type="button" class="plain like" data-icon="heart" id="playing-like" aria-label="Лайк Player" hidden></button>
       </div>
       <div class="transport">
-        <button id="local-prev" class="plain" type="button" aria-label="Предыдущий трек" title="Предыдущий трек">⏮</button>
+        <button id="local-prev" class="plain" type="button" aria-label="Предыдущий трек" title="Предыдущий трек" data-icon="prev"></button>
         <button id="local-toggle" class="primary" type="button" aria-label="Пауза">Ⅱ</button>
-        <button id="local-next" class="plain" type="button" aria-label="Следующий трек" title="Следующий трек">⏭</button>
+        <button id="local-next" class="plain" type="button" aria-label="Следующий трек" title="Следующий трек" data-icon="next"></button>
       </div>
       <div class="timeline">
         <span id="local-elapsed">0:00</span>
         <input id="local-seek" type="range" min="0" max="1" step="0.1" value="0" aria-label="Позиция воспроизведения">
         <span id="local-duration">—</span>
       </div>
-      <label class="volume">
-        <span aria-hidden="true">Громкость</span>
+      <label class="volume" data-icon="volume">
         <input id="local-volume" type="range" min="0" max="1" step="0.01" value="1" aria-label="Громкость">
       </label>
-      <button id="local-close" class="plain" type="button" aria-label="Закрыть плеер" title="Закрыть плеер">×</button>
+      <div class="playback-tools">
+        <button id="panel-queue" class="plain" data-icon="queue" type="button" aria-label="Открыть очередь" title="Очередь"></button>
+        <button id="local-close" class="plain" type="button" aria-label="Закрыть плеер" title="Закрыть плеер">×</button>
+      </div>
     </div>
     <p id="local-message" class="form-message" role="status" hidden></p>
   </section>

@@ -131,13 +131,13 @@ function trackRow(row) {
     const info = document.createElement("div");
     info.className = "track-details";
     const cover = track.cover || row.sources.find(s => s.cover)?.cover;
-    if (cover) {
+    {
       const image = document.createElement("img");
       image.alt = "";
       image.referrerPolicy = "no-referrer";
       image.loading = "lazy";
       image.addEventListener("error", () => image.remove(), {once:true});
-      image.src = cover;
+      image.src = cover || "artwork.svg";
       info.append(image);
     }
     info.append(text);
@@ -170,15 +170,12 @@ function trackRow(row) {
         else change("like_source",{track:{service,track_id,title,artist}},"library-message");
       });
     like.setAttribute("aria-pressed",String(track.own));
-    action.replaceChildren(like);
-    action.append(
-      button("В конец очереди · " + track.title, "В очередь", "plain enqueue", () => enqueue(row,track,false)),
-      button("Слушать следующим · " + track.title, "Следом", "plain insert-next", () => enqueue(row,track,true))
-    );
-    if (!guestMode && row.sources.some(s => s.imported)) {
-      action.append(button(row.hidden ? "Вернуть запись в библиотеку" : "Скрыть запись на этом устройстве",
-        row.hidden ? "Вернуть" : "Скрыть","plain visibility", () => toggleHidden(row)));
-    }
+    like.replaceChildren(icon("heart"));
+    const enqueueButton = button("В конец очереди · " + track.title, "", "plain enqueue", () => enqueue(row,track,false));
+    enqueueButton.append(icon("queue"));
+    const more = button("Действия · " + track.title,"","plain more-actions",()=>trackOptions(track,row));
+    more.append(icon("menu"));
+    action.replaceChildren(like,enqueueButton,more);
   }
   show(row.track);
   return tr;

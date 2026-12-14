@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 240" fill="none">
+  <defs>
+    <linearGradient id="sky" x1="0" x2=".95" y1=".85" y2="0">
+      <stop stop-color="#341a72"/><stop offset=".48" stop-color="#9064eb"/><stop offset=".82" stop-color="#e996bc"/><stop offset="1" stop-color="#ffce96"/>
+    </linearGradient>
+    <linearGradient id="heart" x1="0" y1="0" x2=".4" y2="1">
+      <stop stop-color="#fff5df"/><stop offset="1" stop-color="#ffd6ec"/>
+    </linearGradient>
+    <linearGradient id="sea" x1=".2" y1="0" x2=".3" y2=".97">
+      <stop stop-color="#fac0be"/><stop offset="1" stop-color="#9665ff" stop-opacity=".2"/>
+    </linearGradient>
+    <path id="wave" d="M-25 151 Q23 128 81 171 T204 166 T290 136"/>
+  </defs>
+  <rect width="240" height="240" fill="url(#sky)"/>
+  <circle cx="92" cy="122" r="104" stroke="white" opacity=".22"/>
+  <circle cx="92" cy="122" r="92" stroke="white" opacity=".22"/>
+  <circle cx="92" cy="122" r="80" stroke="white" opacity=".22"/>
+  <circle cx="92" cy="122" r="68" stroke="white" opacity=".22"/>
+  <path d="M-8 145C49 102 112 247 262 103V250H-8Z" fill="url(#sea)" opacity=".8"/>
+  <path d="M-8 167C49 124 112 269 262 125V250H-8Z" fill="#43208d" opacity=".65"/>
+  <g stroke="white" opacity=".56" stroke-width="1.25">
+    <use href="#wave"/><use href="#wave" y="6"/><use href="#wave" y="12"/><use href="#wave" y="18"/>
+    <use href="#wave" y="24"/><use href="#wave" y="30"/><use href="#wave" y="36"/><use href="#wave" y="42"/>
+  </g>
+  <path d="M115 153C86 126 62 110 67 86C72 64 101 59 115 79C132 59 160 65 164 87C168 111 143 131 115 153Z" fill="url(#heart)" transform="rotate(-12 115 105)"/>
+  <path d="M184 25Q185 43 201 43Q185 44 184 61Q183 44 167 43Q183 42 184 25ZM49 103Q50 112 58 112Q50 113 49 122Q48 113 40 112Q48 111 49 103Z" fill="white"/>
+</svg>

@@ -29,10 +29,11 @@ async function waitFor(fn, timeout = 25000){
 const origin = "http://127.0.0.1:" + await freePort();
 const inspect=await freePort();
 const account = {login:"smoke",password:"temporary smoke fixture only"};
-const backend = spawn("target/debug/player-server.exe",["serve"],{
+const startServer = () => spawn("target/debug/player-server.exe",["serve"],{
   env:{...process.env,PLAYER_SERVER_ADDR:new URL(origin).host,PLAYER_SERVER_DB:path.join(dir,"server.sqlite3")},
   stdio:"ignore", windowsHide:true
 });
+let backend = startServer();
 let gui, ws;
 try {
   await waitFor(async () => (await fetch(origin+"/health")).status===204);
@@ -76,7 +77,7 @@ try {
   async function cdp(method,params={}) {
     const id=++next;
     const packet=await new Promise((resolve,reject)=>{
-      const timeout=setTimeout(()=>{responses.delete(id);reject(new Error(`CDP timeout: ${method}`));},5000);
+      const timeout=setTimeout(()=>{responses.delete(id);reject(new Error(`CDP timeout: ${method}`));},process.argv.includes("--measure")?45000:5000);
       responses.set(id,packet=>{clearTimeout(timeout);resolve(packet);});
       ws.send(JSON.stringify({id,method,params}));
     });
@@ -120,18 +121,57 @@ try {
   await waitFor(()=>evaluate("!busy && library.tracks.length===0"));
   await click('[data-service="all"]');
   assert.equal(await evaluate("document.querySelector('#tracks select').options.length"),2);
-  await click("#tracks .visibility");
+  await click("#tracks .more-actions"); await click("#visibility");
   await waitFor(()=>evaluate("!busy && document.querySelectorAll('#tracks .song').length===1"));
   await click("#filter-hidden");
   assert.equal(await evaluate("document.querySelector('#tracks .song').textContent"),"Zenith");
-  await click("#tracks .visibility");
+  await click("#tracks .more-actions"); await click("#visibility");
   await waitFor(()=>evaluate("!busy && document.querySelectorAll('#tracks .song').length===0"));
   await click('[data-service="all"]');
   assert.equal(await evaluate("document.querySelectorAll('#tracks .song').length"),2);
   await waitFor(()=>evaluate("queueOwner?.ready"));
+  if (process.argv.includes("--measure")) {
+    const {measureLibrary}=await import("./measure-library.mjs");
+    for(const size of [100,1000,10000,50000]) {
+      const result=await evaluate("("+measureLibrary.toString()+")("+size+")");
+      assert.ok(result.visibleRows<=100);
+      console.log("Library metrics", JSON.stringify(result));
+    }
+  }
   await capture("library");
+  if (process.argv.includes("--offline")) {
+    const stopped = once(backend,"exit");
+    backend.kill();
+    await stopped;
+    await waitFor(()=>evaluate("!busy"));
+    await evaluate("refresh(true)");
+    assert.equal(await evaluate("document.querySelector('#sync-state').hasAttribute('data-offline')"),true);
+    assert.equal(await evaluate("document.querySelectorAll('#tracks .song').length"),2);
+    await capture("offline");
+    backend = startServer();
+    await waitFor(async () => (await fetch(origin+"/health")).status===204);
+    await evaluate("refresh(true)");
+    assert.equal(await evaluate("document.querySelector('#sync-state').hasAttribute('data-offline')"),false);
+    console.log("Offline cache and recovery verified");
+  }
+  if (process.argv.includes("--layout")) {
+    assert.equal(await evaluate("document.querySelector('#local-player').hidden"),false);
+    await evaluate("document.dispatchEvent(new KeyboardEvent('keydown',{code:'KeyK',ctrlKey:true,bubbles:true}))");
+    assert.equal(await evaluate("document.activeElement.id"),"search");
+    await evaluate("document.querySelector('#search').blur()");
+    for(const [width,height] of [[1440,900],[800,600],[360,480]]){
+      await cdp("Emulation.setDeviceMetricsOverride",{width,height,deviceScaleFactor:1,mobile:false});
+      await evaluate("document.querySelector('#tracks .song').textContent='Очень длинное название записи '.repeat(30)");
+      assert.equal(await evaluate("document.documentElement.scrollWidth <= innerWidth && document.querySelector('#workspace').scrollWidth <= innerWidth"),true);
+      assert.equal(await evaluate("document.querySelector('#local-player').getBoundingClientRect().bottom<=innerHeight+1"),true);
+      if(width<=880) assert.equal(await evaluate("document.querySelector('#open-queue').getBoundingClientRect().bottom <= document.querySelector('.topbar').getBoundingClientRect().top"),true);
+      await capture("layout-"+width);
+    }
+    await cdp("Emulation.clearDeviceMetricsOverride");
+    await evaluate("render()");
+  }
   await click("#tracks .enqueue");
-  await click("#tracks tr:nth-child(2) .insert-next");
+  await click("#tracks tr:nth-child(2) .more-actions"); await click("#insert-next");
   await click("#open-queue");
   assert.equal(await evaluate("document.querySelectorAll('#queue-list li').length"),2);
   assert.match(await evaluate("document.querySelector('#queue-list li').textContent"),/Amber/);
@@ -202,6 +242,8 @@ try {
     for(const [index,service] of [[0,"local"],[1,"youtube"],[2,"local"]]){
       await waitFor(()=>evaluate("queue.index === "+index+" && localPlayback?.source === '"+service+"' && localPlayback.state === 'playing' && localPlayback.position > 0"),45000);
       console.log("Playback confirmed",index,service);
+      assert.equal(await evaluate("document.querySelector('#open-queue').getBoundingClientRect().bottom <= document.querySelector('.topbar').getBoundingClientRect().top"),true);
+      assert.equal(await evaluate("document.querySelector('#library-message').textContent"),"");
       await capture("playing-"+index);
       if (index===0 && process.argv.includes("--media")) {
         assert.equal(await evaluate("nativeMedia"),true,"SMTC subscription unavailable");

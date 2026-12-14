@@ -82,6 +82,7 @@ function startEntry(entry, attempted = new Set()) {
   resumeEntry = null;
   resumePosition = 0;
   queuePosition = position;
+  if (!attempted.size) message("library-message");
   attempted.add(entry);
   const run = queueRun = {entry, attempted, position, sources:entry.sources.filter(t =>
     t.service === "local" || (embeddedProviders.has(t.service) && (!guestMode || t.service === "youtube"))

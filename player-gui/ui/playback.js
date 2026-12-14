@@ -24,7 +24,7 @@ function renderPlayback(snapshot, error = "") {
   else queueEvent(snapshot);
   const notice = error || snapshot?.message || "";
   const hasTrack = !!snapshot?.title;
-  $("local-player").hidden = !hasTrack && !notice;
+  $("local-player").hidden = !library && !hasTrack && !notice;
   if ($("local-message").textContent !== notice) message("local-message", notice);
   if ($("local-player").hidden) { publishMedia(null); return; }
 
@@ -55,6 +55,7 @@ function renderPlayback(snapshot, error = "") {
   localText($("local-duration"), duration == null ? "—" : localTime(duration));
   if (!localVolume.matches(":active")) localVolume.value = snapshot?.volume ?? 1;
   localVolume.disabled = !hasTrack;
+  updatePanel();
   publishMedia(snapshot);
 }
 
@@ -173,7 +174,7 @@ for (const button of document.querySelectorAll(".open-audio")) {
 $("local-prev").addEventListener("click", () => controlPlayback("previous"));
 $("local-next").addEventListener("click", () => controlPlayback("next"));
 $("local-close").addEventListener("click", () => controlPlayback("close"));
-localToggle.addEventListener("click", () => controlPlayback("toggle_pause"));
+localToggle.addEventListener("click", togglePanel);
 localSeek.addEventListener("input", () => localText($("local-elapsed"), localTime(localSeek.valueAsNumber)));
 localSeek.addEventListener("change", () => controlPlayback("seek", { seconds: localSeek.valueAsNumber }));
 localVolume.addEventListener("change", () => controlPlayback("volume", { value: localVolume.valueAsNumber }));

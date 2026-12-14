@@ -1,0 +1,120 @@
+"use strict";
+
+const glyphs = {
+  heart:"M12 21C9 18 2 14 2 8.5A5.5 5.5 0 0 1 12 5.4 5.5 5.5 0 0 1 22 8.5C22 14 15 18 12 21Z",
+  queue:"M3 5H21M3 11H15M3 17H12M18 14V22M14 18H22",
+  file:"M3 19V5A1 1 0 0 1 4 4H9L12 7H20A1 1 0 0 1 21 8V19A1 1 0 0 1 20 20H4A1 1 0 0 1 3 19Z",
+  plug:"M14 8l-1-1a4 4 0 0 0-6 0L4 10a4 4 0 0 0 0 6l1 1M10 16l1 1a4 4 0 0 0 6 0l3-3a4 4 0 0 0 0-6l-1-1M8 16l8-8",
+  play:"M6 4L20 12 6 20Z",
+  wave:"M3 9V15M7.5 6V18M12 2V22M16.5 7V17M21 10V14",
+  prev:"M5 5V19M19 5L8 12 19 19Z",
+  next:"M19 5V19M5 5L16 12 5 19Z",
+  add:"M12 4V20M4 12H20",
+  menu:"M5 12h.2M12 12h.2M19 12h.2",
+  volume:"M3 9H7L12 5V19L7 15H3ZM16 8Q20 12 16 16M19 5Q25 12 19 19",
+  refresh:"M20 6V11H15M4 18V13H9M20 11A8 8 0 0 0 5 8M4 13A8 8 0 0 0 19 16"
+};
+function icon(name) {
+  const ns = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(ns,"svg");
+  svg.setAttribute("viewBox","0 0 24 24");
+  svg.setAttribute("aria-hidden","true");
+  svg.setAttribute("class","glyph glyph-"+name);
+  const path = document.createElementNS(ns,"path");
+  path.setAttribute("d",glyphs[name]);
+  svg.append(path);
+  return svg;
+}
+
+function trackOptions(track, row) {
+  const dialog = $("track-options");
+  $("options-title").textContent = track.title;
+  const visibility = $("visibility");
+  visibility.hidden = guestMode || !row.sources.some(t=>t.imported);
+  visibility.textContent = row.hidden ? "Вернуть в библиотеку" : "Скрыть на этом устройстве";
+  visibility.onclick = ()=>{ dialog.close(); void toggleHidden(row); };
+  $("insert-next").onclick = ()=>{ dialog.close(); enqueue(row,track,true); };
+  dialog.showModal();
+}
+
+function playingTrack() {
+  const selected = flow?.item?.track ?? queueRun?.source;
+  if (!selected || !localPlayback?.title || selected.service !== localPlayback.source) return null;
+  if (!library || selected.service === "local") return selected;
+  return panelTracks.get(sourceKey(selected)) ?? selected;
+}
+let panelTracks = new Map();
+
+function indexPanelTracks() {
+  panelTracks = new Map();
+  if (library) {
+    for (const row of currentRows(library)) {
+      for (const track of row.sources) panelTracks.set(sourceKey(track),track);
+    }
+  }
+}
+
+function updatePanel() {
+  const snapshot = localPlayback;
+  const track = playingTrack();
+  const cover = $("playing-cover");
+  const url = track?.cover || "artwork.svg";
+  if (cover.getAttribute("src") !== url) cover.src = url;
+  localText($("playing-artist"),track?.artist || "");
+  const like = $("playing-like");
+  like.hidden = !track || guestMode || track.service === "local" || Boolean(flow);
+  if (!like.hidden) {
+    like.setAttribute("aria-pressed",String(Boolean(track.own)));
+    like.title = track.own ? "Снять лайк Player" : "Поставить лайк Player";
+    like.setAttribute("aria-label",like.title);
+  }
+  $("local-close").hidden = !snapshot?.title && !snapshot?.message;
+  $("panel-queue").hidden = !library;
+  if (!snapshot?.title) {
+    localText($("local-title"),"Ничего не играет");
+    localToggle.title = "Воспроизвести";
+    localText($("local-status"),"");
+    localToggle.disabled = !library || (!queue.items.length && !library.tracks.length && !library.recordings.length);
+  } else if (queueRun && !flow && !snapshot.message && ["playing","paused"].includes(snapshot.state)) {
+    const source = providers[snapshot.source] || "Файл";
+    const mode = queue.shuffle ? "Вперемешку" : "Очередь";
+    localText($("local-status"),source+" · "+mode+" "+(queue.index+1)+"/"+queue.order.length);
+  }
+}
+function togglePanel() {
+  if (localToggle.disabled) return;
+  if (!localPlayback?.title) {
+    if (queue.items.length) startEntry(queue.current || queue.order[0]);
+    else $("listen-liked").click();
+  } else if (localPlayback.finished && queue.current) startEntry(queue.current);
+  else void controlPlayback("toggle_pause");
+}
+
+window.addEventListener("DOMContentLoaded",()=>{
+  document.querySelectorAll("[data-icon]").forEach(node=>node.prepend(icon(node.dataset.icon)));
+  $("panel-queue").addEventListener("click",()=>$("open-queue").click());
+  $("nav-connections").addEventListener("click",()=>$("open-connections").click());
+  $("playing-cover").addEventListener("error",()=>{
+    if ($("playing-cover").getAttribute("src") !== "artwork.svg") $("playing-cover").src="artwork.svg";
+  });
+  $("playing-like").addEventListener("click",()=>{
+    const track = playingTrack();
+    if (!track || !library || guestMode) return;
+    const {service,track_id,title,artist} = track;
+    if (track.own) void change("remove_track",{service,trackId:track_id},"library-message");
+    else void change("like_source",{track:{service,track_id,title,artist}},"library-message");
+  });
+});
+
+window.addEventListener("keydown",event=>{
+  if (!library || document.querySelector("dialog[open]") || event.defaultPrevented) return;
+  if (event.ctrlKey && event.code==="KeyK") {
+    event.preventDefault();
+    $("search").focus();
+    $("search").select();
+  }
+  if (event.code==="Space" && !event.repeat && !event.target.closest("button,input,select,textarea,a,[contenteditable]")) {
+    event.preventDefault();
+    togglePanel();
+  }
+});

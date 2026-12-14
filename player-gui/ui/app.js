@@ -92,11 +92,14 @@ function showSignin(text = "", createAccount = false, fromGuest = false) {
   library = null;
   guestMode = false;
   returningToGuest = fromGuest;
+  if ($("track-options").open) $("track-options").close();
   if (addDialog.open) addDialog.close();
   if (settingsDialog.open) settingsDialog.close();
   if (connectionsDialog.open) connectionsDialog.close();
   $("workspace").hidden = true;
   $("signin").hidden = false;
+  indexPanelTracks();
+  renderPlayback(localPlayback);
   $("continue-guest").textContent = fromGuest ? "Вернуться к гостевой библиотеке" : "Пользоваться без аккаунта";
   setRegistration(createAccount);
   message("signin-error", text);
@@ -145,11 +148,12 @@ function showLibrary(login, newLibrary, local = false) {
   service = "all";
   visibleLimit = pageSize;
   $("search").value = "";
-  document.querySelectorAll(".filter").forEach((button) => {
+  document.querySelectorAll("#providers .filter").forEach((button) => {
     button.setAttribute("aria-pressed", String(button.dataset.service === service));
   });
   $("avatar").textContent = local ? "Г" : login[0].toLocaleUpperCase("ru");
   $("account-name").textContent = login;
+  $("nav-connections").hidden = local;
   $("signin").hidden = true;
   $("workspace").hidden = false;
   message("library-message");
@@ -162,6 +166,8 @@ function setLibrary(newLibrary, changed = false) {
   if (changed || library?.revision !== newLibrary.revision || library?.pending !== newLibrary.pending
       || library?.settings?.sort !== newLibrary.settings?.sort) {
     library = newLibrary;
+    indexPanelTracks();
+    renderPlayback(localPlayback);
     sortControl.value = newLibrary.settings?.sort ?? "newest";
     render();
   }
@@ -370,6 +376,9 @@ function bindConnection(prefix, label) {
   const errorId = prefix + "-error";
 
   async function update() {
+    const available = embeddedProviders.has(prefix === "yandex" ? "yandex_music" : prefix);
+    $(prefix + "-features").textContent = available
+      ? "Импорт лайков · встроенный плеер" : "Импорт лайков · открытие в сервисе";
     const status = await invoke(prefix + "_status");
     connect.hidden = !status.configured || status.connected;
     reload.hidden = !status.connected;
@@ -392,6 +401,7 @@ function bindConnection(prefix, label) {
     if (busy) return;
     busy = true;
     for (const button of [connect, reload, disconnect]) button.disabled = true;
+    statusText.textContent = "Проверяем подключение…";
     message(errorId);
     try {
       await action();
@@ -501,7 +511,7 @@ $("providers").addEventListener("click", (event) => {
   if (!button) return;
   service = button.dataset.service;
   visibleLimit = pageSize;
-  document.querySelectorAll(".filter").forEach((filter) => {
+  document.querySelectorAll("#providers .filter").forEach((filter) => {
     filter.setAttribute("aria-pressed", String(filter === button));
   });
   render();
