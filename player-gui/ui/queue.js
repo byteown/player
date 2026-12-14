@@ -17,6 +17,7 @@ function drawQueue() {
   if (queue.active) {
     $("local-prev").disabled = !queue.neighbor(-1);
     $("local-next").disabled = !queue.neighbor(1);
+    publishMedia(localPlayback);
   }
   if (!queueDialog.open) return;
   const items = document.createDocumentFragment();

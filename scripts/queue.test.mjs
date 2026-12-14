@@ -47,7 +47,7 @@ function controller() {
   const context={
     PlaybackQueue:Queue,guestMode:false,choosingAudio:false,
     resumeEntry:null, resumePosition:0, queuePosition:0, queueVolume:1,
-    scheduleQueueSave(){},checkpointQueue(){},
+    scheduleQueueSave(){},checkpointQueue(){},publishMedia(){},localPlayback:null,
     providerCommands:{youtube:"youtube",spotify:"spotify",yandex_music:"yandex"},
     embeddedProviders:new Set(["youtube","spotify","yandex_music"]),
     playProvider:track=>starts.push(track.service),

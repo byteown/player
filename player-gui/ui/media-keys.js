@@ -1,0 +1,52 @@
+"use strict";
+
+let nativeMedia = false;
+let mediaSignature = "";
+let mediaPublished = false;
+
+function mediaAction(action) {
+  if (!localPlayback?.title || localPlayback.source === "youtube") return;
+  if (action === "play" || action === "pause") {
+    const expected = action === "play" ? "paused" : "playing";
+    if (localPlayback.state === expected) void controlPlayback("toggle_pause");
+    return;
+  }
+  if (action === "next" && $("local-next").disabled) return;
+  if (action === "previous" && $("local-prev").disabled) return;
+  if (["next","previous","close"].includes(action)) void controlPlayback(action);
+}
+
+function publishMedia(snapshot) {
+  if (!nativeMedia) return;
+  const external = !snapshot?.title || snapshot.source === "youtube";
+  const update = {
+    title:external ? "" : snapshot.title,
+    status:external ? "idle" : snapshot.state,
+    previous:!external && !$("local-prev").disabled,
+    next:!external && !$("local-next").disabled
+  };
+  const signature = JSON.stringify(update);
+  if (signature === mediaSignature) return;
+  mediaSignature = signature;
+  invoke("update_media",update).then(ok => { mediaPublished = ok; })
+    .catch(() => { mediaPublished = false; });
+}
+
+window.addEventListener("DOMContentLoaded", async () => {
+  try {
+    const events = new window.__TAURI__.core.Channel();
+    events.onmessage = mediaAction;
+    nativeMedia = await invoke("subscribe_media",{events});
+    publishMedia(localPlayback);
+  } catch { nativeMedia = false; }
+});
+
+window.addEventListener("keydown",event=>{
+  if (event.repeat || event.defaultPrevented || (nativeMedia && mediaPublished)) return;
+  const keys = {MediaTrackNext:"next", MediaTrackPrevious:"previous", MediaStop:"close",
+    MediaPlayPause:localPlayback?.paused ? "play" : "pause"};
+  if (Object.hasOwn(keys,event.key) && localPlayback?.source !== "youtube") {
+    event.preventDefault();
+    mediaAction(keys[event.key]);
+  }
+});

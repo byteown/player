@@ -25,7 +25,7 @@ function renderPlayback(snapshot, error = "") {
   const hasTrack = !!snapshot?.title;
   $("local-player").hidden = !hasTrack && !notice;
   if ($("local-message").textContent !== notice) message("local-message", notice);
-  if ($("local-player").hidden) return;
+  if ($("local-player").hidden) { publishMedia(null); return; }
 
   const stopped = !hasTrack || snapshot.finished;
   const service = providers[snapshot?.source];
@@ -54,6 +54,7 @@ function renderPlayback(snapshot, error = "") {
   localText($("local-duration"), duration == null ? "—" : localTime(duration));
   if (!localVolume.matches(":active")) localVolume.value = snapshot?.volume ?? 1;
   localVolume.disabled = !hasTrack;
+  publishMedia(snapshot);
 }
 
 async function playProvider(track, command, position = 0) {

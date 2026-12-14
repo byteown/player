@@ -2,6 +2,8 @@ mod audio;
 mod client;
 mod guest;
 mod links;
+#[cfg(windows)]
+mod media_keys;
 mod outbox;
 mod queue_store;
 mod session_vault;
@@ -509,6 +511,8 @@ pub fn run() {
                 Client::new(&base_url, Some(account_db)).expect("Invalid PLAYER_GUI_SERVER_URL");
             app.manage(Arc::new(client));
             youtube_frame::setup(app);
+            #[cfg(windows)]
+            app.manage(media_keys::MediaKeys::default());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -550,6 +554,10 @@ pub fn run() {
             like_source,
             set_hidden,
             open_track,
+            #[cfg(windows)]
+            media_keys::subscribe_media,
+            #[cfg(windows)]
+            media_keys::update_media,
             choose_audio,
             play_local,
             save_queue,

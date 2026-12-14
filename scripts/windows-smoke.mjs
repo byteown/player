@@ -174,6 +174,15 @@ try {
     for(const [index,service] of [[0,"local"],[1,"youtube"],[2,"local"]]){
       await waitFor(()=>evaluate("queue.index === "+index+" && localPlayback?.source === '"+service+"' && localPlayback.state === 'playing' && localPlayback.position > 0"),45000);
       console.log("Playback confirmed",index,service);
+      if (index===0 && process.argv.includes("--media")) {
+        assert.equal(await evaluate("nativeMedia"),true,"SMTC subscription unavailable");
+        await waitFor(()=>evaluate("mediaPublished && JSON.parse(mediaSignature).status==='playing'"),1500);
+        await evaluate("mediaAction('pause')");
+        await waitFor(()=>evaluate("localPlayback?.state === 'paused' && mediaPublished"));
+        await evaluate("mediaAction('play')");
+        await waitFor(()=>evaluate("localPlayback?.state === 'playing' && mediaPublished"));
+        console.log("SMTC registered, UI transport pause and resume confirmed");
+      }
     }
     await waitFor(()=>evaluate("localPlayback?.state === 'finished'"));
     assert.equal(await evaluate("youtube.active"),false);
