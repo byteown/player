@@ -3614,12 +3614,14 @@ dependencies = [
 name = "player-gui"
 version = "0.1.0"
 dependencies = [
+ "hex",
  "player-core",
  "player-library",
  "player-services",
  "rusqlite",
  "serde",
  "serde_json",
+ "sha2 0.11.3",
  "tauri",
  "tauri-build",
  "tauri-plugin-dialog",

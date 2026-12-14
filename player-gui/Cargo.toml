@@ -37,3 +37,7 @@ webview2-com = "0.39.1"
 windows-core = "0.62.2"
 
 windows = { version = "0.62.2", features = ["Foundation", "Media", "Win32_System_WinRT"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+hex = "0.4.3"
+sha2 = "0.11.3"

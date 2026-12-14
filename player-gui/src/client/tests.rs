@@ -18,6 +18,10 @@ fn future_expiry() -> i64 {
 }
 
 #[test]
+#[cfg_attr(
+    target_os = "linux",
+    ignore = "needs an isolated Secret Service session"
+)]
 fn persists_offline_edits_and_reuses_the_frozen_request_after_lost_reply() {
     let token = "d".repeat(64);
     let session = serde_json::json!({"token":token, "expires_at":future_expiry()}).to_string();
@@ -83,7 +87,11 @@ fn persists_offline_edits_and_reuses_the_frozen_request_after_lost_reply() {
 }
 
 #[test]
-fn restores_windows_session_and_revokes_it_on_signout() {
+#[cfg_attr(
+    target_os = "linux",
+    ignore = "needs an isolated Secret Service session"
+)]
+fn restores_desktop_session_and_revokes_it_on_signout() {
     let token = "b".repeat(64);
     let response = serde_json::json!({"token":token, "expires_at":future_expiry()}).to_string();
     let library = r#"{"revision":7,"tracks":[]}"#;
@@ -118,6 +126,10 @@ fn restores_windows_session_and_revokes_it_on_signout() {
 }
 
 #[test]
+#[cfg_attr(
+    target_os = "linux",
+    ignore = "needs an isolated Secret Service session"
+)]
 fn drops_expired_or_revoked_persistent_session() {
     let token = "c".repeat(64);
     let (url, server) = serve(vec![("GET /v1/likes", 401, String::new())], token.clone());

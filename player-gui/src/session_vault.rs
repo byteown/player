@@ -1,25 +1,32 @@
 //! The persistent session belongs to the OS user and the configured server.
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 use std::io;
 
 pub struct SessionVault {
     #[cfg(windows)]
     target: Vec<u16>,
+    #[cfg(target_os = "linux")]
+    key: String,
 }
 
 impl SessionVault {
     pub fn new(server: &str) -> Self {
-        #[cfg(not(windows))]
+        #[cfg(not(any(windows, target_os = "linux")))]
         let _ = server;
         Self {
             #[cfg(windows)]
-            target: Self::target(server),
+            target: Self::scope(server).encode_utf16().chain([0]).collect(),
+            #[cfg(target_os = "linux")]
+            key: {
+                use sha2::{Digest, Sha256};
+                hex::encode(Sha256::digest(Self::scope(server).as_bytes()))
+            },
         }
     }
 
-    #[cfg(windows)]
-    fn target(server: &str) -> Vec<u16> {
+    #[cfg(any(windows, target_os = "linux"))]
+    fn scope(server: &str) -> String {
         let namespace = std::env::var("PLAYER_GUI_SESSION_NAMESPACE")
             .ok()
             .filter(|name| {
@@ -30,20 +37,17 @@ impl SessionVault {
             });
         let namespace = namespace.as_deref().unwrap_or("default");
         format!("com.byteown.player/session-v1/{namespace}/{server}")
-            .encode_utf16()
-            .chain([0])
-            .collect()
     }
 
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "linux")))]
     pub fn read(&self) -> io::Result<Option<Vec<u8>>> {
         Ok(None)
     }
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "linux")))]
     pub fn write(&self, _payload: &mut [u8]) -> io::Result<()> {
         Ok(())
     }
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "linux")))]
     pub fn clear(&self) -> io::Result<()> {
         Ok(())
     }
@@ -60,6 +64,9 @@ impl player_services::CredentialStore for SessionVault {
         SessionVault::clear(self)
     }
 }
+
+#[cfg(target_os = "linux")]
+mod linux;
 
 #[cfg(windows)]
 mod windows {
