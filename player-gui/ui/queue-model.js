@@ -78,6 +78,25 @@ class PlaybackQueue {
     }
   }
 
+  snapshot(position, volume) {
+    const indices = new Map(this.items.map((entry,i) => [entry, i]));
+    return {
+      items:this.items.map(entry => entry.sources.map(({service,track_id,title}) => ({service,track_id,title}))),
+      order:this.order.map(entry => indices.get(entry)),
+      current:indices.get(this.current) ?? null,
+      shuffle:this.shuffle, repeat:this.repeat, position, volume
+    };
+  }
+
+  restore(data) {
+    this.clear();
+    for (const sources of data.items) this.add(sources);
+    this.order = data.order.map(i => this.items[i]);
+    this.current = this.items[data.current] ?? null;
+    this.shuffle = data.shuffle;
+    this.repeat = data.repeat;
+  }
+
   cycleRepeat() {
     this.repeat = {off:"all", all:"one", one:"off"}[this.repeat];
   }

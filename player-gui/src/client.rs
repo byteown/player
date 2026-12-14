@@ -514,6 +514,15 @@ impl Client {
         Ok(status == 409)
     }
 
+    pub fn playback_scope(&self, login: &str) -> Result<String, ClientError> {
+        let current = self.session.lock().map_err(|_| ClientError::Unexpected)?;
+        current
+            .as_ref()
+            .filter(|s| !s.expired() && s.login.eq_ignore_ascii_case(login))
+            .map(|s| self.scope(s))
+            .ok_or(ClientError::SignedOut)
+    }
+
     fn scope(&self, session: &SavedSession) -> String {
         format!("{}\n{}", self.base_url, session.login)
     }

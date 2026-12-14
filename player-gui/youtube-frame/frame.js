@@ -28,7 +28,8 @@
       initialized = true;
       player = new YT.Player("player", {
         width: "100%", height: "100%", videoId: data.id,
-        playerVars: {origin: location.origin, controls: 1, playsinline: 1, autoplay: 0},
+        playerVars: {origin: location.origin, controls: 1, playsinline: 1, autoplay: 0,
+          start: Number.isFinite(data.position) ? Math.max(0, Math.floor(data.position)) : 0},
         events: {
           onReady() {
             active = true;

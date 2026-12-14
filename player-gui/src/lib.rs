@@ -3,6 +3,7 @@ mod client;
 mod guest;
 mod links;
 mod outbox;
+mod queue_store;
 mod session_vault;
 mod youtube_frame;
 
@@ -14,12 +15,65 @@ use tauri_plugin_opener::OpenerExt;
 
 use crate::client::{Change, Changed, Client, ClientError, LibraryView, Service};
 use crate::guest::Guest;
+use queue_store::{QueueStore, SavedQueue};
+
+async fn queue_scope(app: &AppHandle, login: Option<String>) -> Result<String, ClientError> {
+    match login {
+        Some(name) => {
+            request(app.state::<Arc<Client>>(), move |client| {
+                client.playback_scope(&name)
+            })
+            .await
+        }
+        None if request(app.state::<Arc<Guest>>(), Guest::active).await? => Ok("guest".into()),
+        None => Err(ClientError::SignedOut),
+    }
+}
+
+#[tauri::command]
+async fn load_queue(
+    app: AppHandle,
+    login: Option<String>,
+    store: State<'_, Arc<QueueStore>>,
+) -> Result<Option<SavedQueue>, ClientError> {
+    let scope = queue_scope(&app, login).await?;
+    request(store, move |store| store.load(&scope)).await
+}
+
+#[tauri::command]
+async fn save_queue(
+    app: AppHandle,
+    login: Option<String>,
+    store: State<'_, Arc<QueueStore>>,
+    queue: SavedQueue,
+) -> Result<(), ClientError> {
+    let scope = queue_scope(&app, login).await?;
+    request(store, move |store| store.save(&scope, queue)).await
+}
+
+#[tauri::command]
+async fn play_local(
+    app: AppHandle,
+    login: Option<String>,
+    store: State<'_, Arc<QueueStore>>,
+    player: State<'_, audio::Playback>,
+    track_id: String,
+    position: f64,
+) -> Result<audio::Snapshot, &'static str> {
+    let scope = queue_scope(&app, login).await.map_err(|_| "Войди снова.")?;
+    let path = request(store, move |store| store.resolve(&scope, &track_id))
+        .await
+        .map_err(|_| "Файл недоступен. Выбери его заново.")?;
+    player.open(vec![path], position).await
+}
 
 #[tauri::command]
 async fn choose_audio(
     app: AppHandle,
-    playback: State<'_, audio::Playback>,
-) -> Result<Option<audio::Snapshot>, &'static str> {
+    login: Option<String>,
+    store: State<'_, Arc<QueueStore>>,
+) -> Result<Vec<queue_store::Source>, ClientError> {
+    let scope = queue_scope(&app, login).await?;
     let files = tauri::async_runtime::spawn_blocking(move || {
         app.dialog()
             .file()
@@ -31,17 +85,17 @@ async fn choose_audio(
             .blocking_pick_files()
     })
     .await
-    .map_err(|_| "Не удалось открыть диалог выбора файлов.")?;
+    .map_err(|_| ClientError::Unexpected)?;
     let Some(files) = files else {
-        return Ok(None);
+        return Ok(Vec::new());
     };
     let paths = files
         .into_iter()
         .map(|file| file.into_path())
         .collect::<Result<Vec<_>, _>>()
-        .map_err(|_| "Выбранный файл недоступен по локальному пути.")?;
+        .map_err(|_| ClientError::InvalidTrack)?;
 
-    playback.open(paths).await.map(Some)
+    request(store, move |store| store.register(&scope, &paths)).await
 }
 
 #[tauri::command]
@@ -162,16 +216,19 @@ async fn play_spotify(
     client: State<'_, Arc<Client>>,
     track_id: String,
     title: String,
+    position: f64,
 ) -> Result<audio::Snapshot, &'static str> {
     #[cfg(feature = "spotify-playback")]
     {
+        let position = std::time::Duration::try_from_secs_f64(position)
+            .map_err(|_| "Некорректная позиция.")?;
         let client = Arc::clone(client.inner());
         player
             .open_service(
                 player_library::Service::Spotify,
                 title,
                 Box::new(move || {
-                    client.spotify_play(&track_id).map_err(|error| match error {
+                    client.spotify_play(&track_id,position).map_err(|error| match error {
                         ClientError::SpotifyConfiguration | ClientError::SpotifyDisconnected =>
                             "Подключи аккаунт Spotify в настройках Player.",
                         ClientError::SpotifyRateLimited => "Spotify временно ограничил запросы.",
@@ -183,7 +240,7 @@ async fn play_spotify(
     }
     #[cfg(not(feature = "spotify-playback"))]
     {
-        let _ = (player, client, track_id, title);
+        let _ = (player, client, track_id, title, position);
         Err("В этой сборке встроенный плеер Spotify недоступен.")
     }
 }
@@ -437,6 +494,9 @@ pub fn run() {
                 Some(path) => path.into(),
                 None => app.path().app_local_data_dir()?.join("guest.sqlite3"),
             };
+            app.manage(Arc::new(QueueStore(
+                path.with_extension("playback.sqlite3"),
+            )));
             app.manage(Arc::new(Guest::new(path)));
             let account_db = match std::env::var_os("PLAYER_GUI_ACCOUNT_DB") {
                 Some(path) => path.into(),
@@ -491,6 +551,9 @@ pub fn run() {
             set_hidden,
             open_track,
             choose_audio,
+            play_local,
+            save_queue,
+            load_queue,
             playback
         ])
         .run(tauri::generate_context!())

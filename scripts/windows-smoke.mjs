@@ -89,7 +89,8 @@ try {
     return value.result.value;
   }
   await waitFor(()=>evaluate("document.querySelector('#signin')?.hidden === false"));
-  await evaluate("(()=>{ const f=document.querySelector('#signin-form');f.elements.login.value="+JSON.stringify(account.login)+";f.elements.password.value="+JSON.stringify(account.password)+";f.requestSubmit();return true;})()");
+  const login = () => evaluate("(()=>{ const f=document.querySelector('#signin-form');f.elements.login.value="+JSON.stringify(account.login)+";f.elements.password.value="+JSON.stringify(account.password)+";f.requestSubmit();return true;})()");
+  await login();
   await waitFor(()=>evaluate("document.querySelector('#workspace')?.hidden === false && document.querySelectorAll('#tracks .song').length===2"));
   assert.deepEqual(await evaluate("[...document.querySelectorAll('#tracks .song')].map(e=>e.textContent)"),["Amber","Zenith"]);
   await evaluate("(()=>{const s=document.querySelector('#library-sort');s.value='oldest';s.dispatchEvent(new Event('change'));return true;})()");
@@ -115,6 +116,7 @@ try {
   await waitFor(()=>evaluate("!busy && document.querySelectorAll('#tracks .song').length===0"));
   await click('[data-service="all"]');
   assert.equal(await evaluate("document.querySelectorAll('#tracks .song').length"),2);
+  await waitFor(()=>evaluate("queueOwner?.ready"));
   await click("#tracks .enqueue");
   await click("#tracks tr:nth-child(2) .insert-next");
   await click("#open-queue");
@@ -140,6 +142,43 @@ try {
   assert.equal(await evaluate("document.documentElement.scrollWidth <= innerWidth"),true);
   await evaluate("document.querySelector('#connections-dialog').close()");
   assert.equal(await evaluate("embeddedProviders.has('youtube')"),true);
+  await click("#open-settings");
+  await click("#signout");
+  await waitFor(()=>evaluate("!busy && document.querySelector('#signin')?.hidden === false"));
+  assert.equal(await evaluate("queue.order.length"),0);
+  await login();
+  await waitFor(()=>evaluate("!busy && queueOwner?.ready && queue.order.length === 1"));
+  assert.equal(await evaluate("queue.current"),null);
+  assert.equal(await evaluate("queue.order[0].sources[0].title"),"Amber");
+  if (process.argv.includes("--mixed")) {
+    // Pretend the native file chooser registered a silent PCM fixture.
+    // These paths only exist inside this run's isolated temporary directory.
+    const {DatabaseSync} = await import("node:sqlite");
+    const file=path.join(dir,"silence.wav");
+    const id="a".repeat(32);
+    const wav=Buffer.alloc(44+44100*2*2*3);
+    wav.write("RIFF"); wav.writeUInt32LE(wav.length-8,4);
+    wav.write("WAVEfmt ",8); wav.writeUInt32LE(16,16);
+    wav.writeUInt16LE(1,20); wav.writeUInt16LE(2,22);
+    wav.writeUInt32LE(44100,24); wav.writeUInt32LE(176400,28);
+    wav.writeUInt16LE(4,32); wav.writeUInt16LE(16,34);
+    wav.write("data",36); wav.writeUInt32LE(wav.length-44,40);
+    await fs.writeFile(file,wav);
+    const db = new DatabaseSync(path.join(dir,"guest.playback.sqlite3"),{open:true});
+    try {
+      db.prepare("INSERT INTO queue_files(scope,id,path) VALUES(?,?,?)").run(origin+"/\n"+account.login,id,file);
+    } finally { db.close(); }
+    const audio = {service:"local",track_id:id,title:"silence.wav"};
+    const video = {service:"youtube",track_id:"jNQXAC9IVRw",title:"Public video"};
+    await evaluate("(()=>{queue.clear();for(const t of "+JSON.stringify([audio,video,audio])+")queue.add([t]);startEntry(queue.order[0]);return true;})()");
+    for(const [index,service] of [[0,"local"],[1,"youtube"],[2,"local"]]){
+      await waitFor(()=>evaluate("queue.index === "+index+" && localPlayback?.source === '"+service+"' && localPlayback.state === 'playing' && localPlayback.position > 0"),45000);
+      console.log("Playback confirmed",index,service);
+    }
+    await waitFor(()=>evaluate("localPlayback?.state === 'finished'"));
+    assert.equal(await evaluate("youtube.active"),false);
+    await click("#local-close");
+  }
   if (verifyVideo) {
     await cdp("Network.enable");
     ws.addEventListener("message",e=>{
@@ -175,7 +214,7 @@ try {
   await evaluate("document.querySelector('#signout').click()");
   await waitFor(()=>evaluate("document.querySelector('#signin')?.hidden === false"));
   assert.equal(await evaluate("document.querySelector('#queue-size').textContent"),"0");
-  console.log("OK WebView2: sign-in, grouped imports, source selection, likes, hiding, queue editing, sorting, three provider settings, narrow viewport, sign-out");
+  console.log("OK WebView2: sign-in, grouped imports, source selection, likes, hiding, queue editing and restore, sorting, three provider settings, narrow viewport, sign-out");
 } finally {
   ws?.close();
   gui?.kill();

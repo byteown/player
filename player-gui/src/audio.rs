@@ -42,7 +42,7 @@ pub struct Snapshot {
 }
 
 enum Action {
-    Open(Vec<PathBuf>),
+    Open(Vec<PathBuf>, f64),
     #[cfg(any(feature = "spotify-playback", feature = "yandex-playback"))]
     OpenService {
         service: Service,
@@ -83,8 +83,8 @@ impl Playback {
         self.send(Action::Control(control)).await
     }
 
-    pub async fn open(&self, paths: Vec<PathBuf>) -> Result<Snapshot, &'static str> {
-        self.send(Action::Open(paths)).await
+    pub async fn open(&self, paths: Vec<PathBuf>, position: f64) -> Result<Snapshot, &'static str> {
+        self.send(Action::Open(paths, position)).await
     }
 
     #[cfg(any(feature = "spotify-playback", feature = "yandex-playback"))]
@@ -183,7 +183,15 @@ impl LocalPlayback {
 
             if let Some(request) = request {
                 match request.action {
-                    Action::Open(paths) => self.open(paths),
+                    Action::Open(paths, position) => {
+                        self.control(Control::Close);
+                        self.open(paths);
+                        if position > 0.0
+                            && self.duration.is_some_and(|d| position < d.as_secs_f64())
+                        {
+                            self.control(Control::Seek { seconds: position });
+                        }
+                    }
                     #[cfg(any(feature = "spotify-playback", feature = "yandex-playback"))]
                     Action::OpenService {
                         service,
@@ -343,7 +351,9 @@ impl LocalPlayback {
             title: self.queue.current_track().map(track_name),
             source: "local",
             seekable: true,
-            state: if self.finished {
+            state: if self.player.is_none() && self.message.is_some() {
+                "error"
+            } else if self.finished {
                 "finished"
             } else if self.player.as_ref().is_some_and(Player::is_paused) {
                 "paused"

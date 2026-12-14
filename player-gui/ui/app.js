@@ -85,6 +85,7 @@ function showSignin(text = "", createAccount = false, fromGuest = false) {
     youtube.close();
     renderPlayback(null);
   }
+  detachQueue();
   clearQueue();
   clearRows();
   library = null;
@@ -133,6 +134,7 @@ function showLibrary(login, newLibrary, local = false) {
     youtube.close();
     renderPlayback(null);
   }
+  detachQueue();
   clearQueue();
   clearRows();
   library = null;
@@ -150,6 +152,7 @@ function showLibrary(login, newLibrary, local = false) {
   $("workspace").hidden = false;
   message("library-message");
   setLibrary(newLibrary);
+  void restoreQueue(local ? null : login);
   $("search").focus();
 }
 
@@ -452,6 +455,7 @@ $("signout").addEventListener("click", async () => {
   if (busy || guestMode) return;
   busy = true;
   try {
+    await flushQueue();
     await invoke("sign_out");
     showSignin();
   } catch (error) {

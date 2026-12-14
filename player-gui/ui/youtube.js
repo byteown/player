@@ -31,7 +31,7 @@ const youtube = (() => {
     renderPlayback({state:"error"}, reason);
   }
 
-  function open(track, volume) {
+  function open(track, volume, position = 0) {
     close();
     if (!/^[\w-]{11}$/.test(track.track_id)) return fail(2);
     const frame = document.createElement("iframe");
@@ -41,7 +41,7 @@ const youtube = (() => {
     frame.src = origin + "/index.html";
     const snapshot = {source: "youtube", title: track.title, volume,
       state: "loading", paused: true, seekable: false, finished: false};
-    session = {frame, id: track.track_id, snapshot, deadline: setTimeout(() => fail(-1), 25000)};
+    session = {frame, id: track.track_id, position, snapshot, deadline: setTimeout(() => fail(-1), 25000)};
     holder.hidden = false;
     holder.replaceChildren(frame);
     renderPlayback(snapshot);
@@ -51,7 +51,7 @@ const youtube = (() => {
     if (!session || from !== origin || source !== session.frame.contentWindow || !data) return;
     const {snapshot, id} = session;
     if (data.type === "ready") {
-      send("load", {id, volume: snapshot.volume});
+      send("load", {id, volume: snapshot.volume, position: session.position});
     } else if (data.type === "error" && Number.isInteger(data.code)) {
       fail(data.code);
     } else if (data.type === "blocked") {

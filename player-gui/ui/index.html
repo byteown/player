@@ -10,6 +10,7 @@
   <script src="recordings.js" defer></script>
   <script src="youtube.js" defer></script>
   <script src="queue-model.js" defer></script>
+  <script src="queue-storage.js" defer></script>
   <script src="queue.js" defer></script>
   <script src="playback.js" defer></script>
 </head>
@@ -124,6 +125,8 @@
       <button class="plain" aria-label="Закрыть">×</button>
     </form>
     <div class="queue-controls">
+      <button id="queue-resume" class="primary" type="button" hidden>Продолжить</button>
+      <button class="secondary compact open-audio" type="button" data-append="true">Добавить файлы</button>
       <button id="queue-shuffle" class="filter" type="button" aria-pressed="false">Вперемешку</button>
       <button id="queue-repeat" class="filter" type="button">Без повтора</button>
       <button id="queue-clear" class="plain" type="button">Очистить</button>

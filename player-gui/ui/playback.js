@@ -56,20 +56,25 @@ function renderPlayback(snapshot, error = "") {
   localVolume.disabled = !hasTrack;
 }
 
-async function playProvider(track, command) {
+async function playProvider(track, command, position = 0) {
   if (choosingAudio) return;
   const action = ++playbackAction;
   playbackRequests++;
   youtube.close();
-  const volume = localPlayback?.volume ?? localVolume.valueAsNumber;
+  const volume = queue.active ? queueVolume : localPlayback?.volume ?? localVolume.valueAsNumber;
   renderPlayback(null, "Подключаем источник…");
   try {
+    await invoke("playback", { control: { type: "close" } });
+    if (action !== playbackAction) return;
     if (command === "youtube") {
-      await invoke("playback", { control: { type: "close" } });
-      if (action === playbackAction && library) youtube.open(track, volume);
+      if (action === playbackAction && library) youtube.open(track, volume, position);
       return;
     }
-    const snapshot = await invoke("play_" + command, { trackId: track.track_id, title: track.title });
+    await invoke("playback", { control:{type:"volume", value:volume} });
+    if (action !== playbackAction) return;
+    const snapshot = await invoke("play_" + command, {
+      trackId: track.track_id, title: track.title, position, login: queueOwner?.login
+    });
     if (action === playbackAction) renderPlayback(snapshot);
   } catch (error) {
     if (action === playbackAction) renderPlayback({state:"error"}, String(error));
@@ -87,6 +92,7 @@ async function controlPlayback(type, value = {}) {
     queueRun = null;
     queue.current = null;
     playbackAction++;
+    scheduleQueueSave();
   }
   if (youtube.active) {
     if (type !== "close") return youtube.send(type, value);
@@ -125,20 +131,21 @@ for (const button of document.querySelectorAll(".open-audio")) {
   button.addEventListener("click", async () => {
     if (choosingAudio) return;
     if (playbackRequests) return;
-    if (youtube.active) {
-      youtube.close();
-      renderPlayback(null);
-    }
-    queueRun = null;
-    queue.current = null;
+    if (!queueOwner) return;
+    const owner = queueOwner;
     choosingAudio = true;
     button.disabled = true;
-    const action = ++playbackAction;
     try {
-      const snapshot = await invoke("choose_audio");
-      if (snapshot && action === playbackAction) renderPlayback(snapshot);
+      const files = await invoke("choose_audio",{login:owner.login});
+      if (files.length && owner === queueOwner) {
+        const entries = files.map(file => queue.add([file]));
+        if (!button.dataset.append) {
+          choosingAudio = false;
+          startEntry(entries[0]);
+        } else drawQueue();
+      }
     } catch (error) {
-      if (action === playbackAction) renderPlayback(localPlayback, String(error));
+      message("library-message", errors[error] ?? "Не удалось открыть выбранные файлы.");
     } finally {
       choosingAudio = false;
       button.disabled = false;

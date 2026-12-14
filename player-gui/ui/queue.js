@@ -5,6 +5,10 @@ const queueDialog = $("queue-dialog");
 let queueRun = null;
 
 function drawQueue() {
+  $("queue-resume").hidden = !queue.active || Boolean(queueRun);
+  if (!$("queue-resume").hidden) $("queue-resume").textContent =
+    "Продолжить" + (resumePosition ? " · " + localTime(resumePosition) : "");
+  scheduleQueueSave();
   $("queue-size").textContent = String(queue.order.length);
   $("queue-shuffle").setAttribute("aria-pressed", String(queue.shuffle));
   $("queue-repeat").textContent = {off:"Без повтора", one:"Повтор трека", all:"Повтор очереди"}[queue.repeat];
@@ -72,8 +76,12 @@ function clearQueue() {
 
 function startEntry(entry, attempted = new Set()) {
   if (!entry || attempted.has(entry) || choosingAudio || !queue.select(entry)) return;
+  const position = entry === resumeEntry ? resumePosition : 0;
+  resumeEntry = null;
+  resumePosition = 0;
+  queuePosition = position;
   attempted.add(entry);
-  const run = queueRun = {entry, attempted, sources:entry.sources.filter(t =>
+  const run = queueRun = {entry, attempted, position, sources:entry.sources.filter(t =>
     t.service === "local" || (embeddedProviders.has(t.service) && (!guestMode || t.service === "youtube"))
   ), pending:false};
   drawQueue();
@@ -95,16 +103,24 @@ function trySource(run) {
     return;
   }
   run.pending = false;
-  void playProvider(source, source.service === "local" ? "local" : providerCommands[source.service]);
+  run.source = source;
+  void playProvider(source, source.service === "local" ? "local" : providerCommands[source.service],run.position);
 }
 
 function queueEvent(snapshot) {
   const run = queueRun;
   if (!run || run.pending || !snapshot) return;
+  if (snapshot.state === "playing" || snapshot.state === "paused") {
+    if (Number.isFinite(snapshot.position)) queuePosition = snapshot.position;
+    if (Number.isFinite(snapshot.volume)) queueVolume = snapshot.volume;
+    checkpointQueue(snapshot.state === "paused");
+  }
   if (snapshot.state === "error") {
     run.pending = true;
     queueMicrotask(() => trySource(run));
   } else if (snapshot.state === "finished") {
+    queuePosition = 0;
+    checkpointQueue(true);
     const next = queue.neighbor(1,true);
     if (!next) return;
     run.pending = true;
@@ -112,6 +128,7 @@ function queueEvent(snapshot) {
   }
 }
 
+$("queue-resume").addEventListener("click",()=>{queueDialog.close();startEntry(queue.current);});
 $("open-queue").addEventListener("click",()=>{queueDialog.showModal();drawQueue();});
 $("queue-clear").addEventListener("click",clearQueue);
 $("queue-shuffle").addEventListener("click",()=>{queue.setShuffle(!queue.shuffle);drawQueue();});

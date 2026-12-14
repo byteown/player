@@ -46,6 +46,8 @@ function controller() {
   const starts=[],messages=[], elements=new Map();
   const context={
     PlaybackQueue:Queue,guestMode:false,choosingAudio:false,
+    resumeEntry:null, resumePosition:0, queuePosition:0, queueVolume:1,
+    scheduleQueueSave(){},checkpointQueue(){},
     providerCommands:{youtube:"youtube",spotify:"spotify",yandex_music:"yandex"},
     embeddedProviders:new Set(["youtube","spotify","yandex_music"]),
     playProvider:track=>starts.push(track.service),
@@ -91,4 +93,21 @@ test("all failures stop even with repeat-all",async()=>{
  await tick();
  assert.deepEqual(starts,["spotify","youtube"]);
  assert.equal(queue.active,false);
+});
+
+test("queue roundtrip preserves shuffle, cursor and duplicates without exposing file paths",()=>{
+ const q = new Queue(()=>0);
+ const file={service:"local",track_id:"opaque",title:"test.wav",path:"private"};
+ const a=q.add([file]);
+ q.add([file]);
+ q.add([{service:"spotify",track_id:"id",title:"song"}]);
+ q.select(a);
+ q.setShuffle(true);
+ q.cycleRepeat();
+ const data=q.snapshot(24,0.3);
+ assert.equal(JSON.stringify(data).includes("private"),false);
+ const restored=new Queue();
+ restored.restore(data);
+ assert.equal(restored.neighbor(1).sources[0].service,"spotify");
+ assert.deepEqual(restored.snapshot(24,0.3),data);
 });

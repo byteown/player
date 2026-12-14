@@ -104,6 +104,7 @@ impl Client {
     pub fn spotify_play(
         &self,
         id: &str,
+        position: Duration,
     ) -> Result<Box<dyn player_services::PlaybackSession>, ClientError> {
         self.with_spotify(|_, adapter| {
             use player_services::Playback;
@@ -117,7 +118,7 @@ impl Client {
                         service: Service::Spotify,
                         track_id: id.into(),
                     },
-                    Duration::ZERO,
+                    position,
                 )
                 .map_err(provider_error)
         })
