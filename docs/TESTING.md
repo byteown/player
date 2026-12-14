@@ -111,3 +111,19 @@ Windows. Прошли 54 теста Rust, 10 тестов JS, check, строг�
 ## M11 · Синхронизация
 
 Пройдены check всех целей, Clippy с запретом предупреждений, 56 тестов Rust и WebView2 с отключением сервера, потоком и WAV → YouTube → WAV. Проверены совпадение и расхождение ревизий, неверный заголовок, отсутствие авторизации, разные аккаунты, сохранение операций после потери ответа. `node scripts/measure-sync.mjs` выполнен с debug и с `--release`.
+
+## M11 · Итог
+
+Прошли fmt, check, строгий Clippy, 56 тестов Rust с обоими флагами, 16 тестов Node и проверка синтаксиса JS. В debug выполнены `node scripts/windows-smoke.mjs --soak` и после ограничения загрузки обложек `node scripts/windows-smoke.mjs --layout --offline --measure --flow --mixed --media`. При первой отладке замера запуска один тестовый процесс остался после закрытия окна и был остановлен. Скрипт обновляет данные окна перед закрытием, проверяет выход и завершает только собственный процесс при тайм-ауте. Повторные шесть запусков debug и шесть release закрылись штатно.
+
+Для повторения из корня на Windows с PowerShell 7.4+ и Node 24 выполните
+
+```powershell
+cargo build --release --locked -p player-server
+cargo build --release --locked -p player-gui --features custom-protocol,spotify-playback,yandex-playback
+pwsh -NoProfile -File scripts/measure-startup.ps1
+node scripts/measure-sync.mjs --release
+node scripts/windows-smoke.mjs --release --measure --offline --layout --flow
+```
+
+[Результаты и ограничения](gui-performance.md). Установка Windows и авторизация в музыкальных сервисах в M11 не проверялись.

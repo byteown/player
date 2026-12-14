@@ -64,6 +64,22 @@ export async function measureLibrary(size) {
     metrics.scrollFrameMax=+times.at(-1).toFixed(2);
     metrics.scrolled=container.scrollTop;
     container.scrollTop=0;
+    // Unique local URLs exercise native lazy loading without contacting a CDN.
+    const shown=currentRows(library).slice(0,100);
+    for(const [i,row] of shown.entries()) row.sources[0].cover="artwork.svg?fixture="+size+"-"+i;
+    library.settings.sort="oldest";
+    const start=performance.now();
+    render();
+    const images=[...$("tracks").querySelectorAll("img")];
+    const visible=images.filter(img=>img.getBoundingClientRect().top<container.getBoundingClientRect().bottom);
+    if(!visible.length) throw new Error("No visible covers");
+    for (let i=0;i<80 && visible.some(img=>!img.currentSrc.includes("?fixture="));i++) await frame();
+    await Promise.all(visible.map(img=>img.decode()));
+    metrics.visibleCoverMs=+(performance.now()-start).toFixed(2);
+    metrics.visibleCovers=visible.length;
+    await frame();
+    await frame();
+    metrics.loadedCovers=images.filter(img=>img.currentSrc.includes("?fixture=") && img.complete && img.naturalWidth>0).length;
     return metrics;
   } finally {
     busy=priorBusy;

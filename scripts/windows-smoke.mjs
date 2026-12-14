@@ -6,6 +6,7 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 if (process.platform !== "win32") throw new Error("Run this smoke test on Windows");
+const profile=process.argv.includes("--release")?"release":"debug";
 const verifyVideo = process.argv.includes("--youtube");
 const dir = await fs.mkdtemp(path.join(os.tmpdir(),"player-webview-smoke-"));
 const sleep = ms => new Promise(resolve => setTimeout(resolve,ms));
@@ -29,7 +30,7 @@ async function waitFor(fn, timeout = 25000){
 const origin = "http://127.0.0.1:" + await freePort();
 const inspect=await freePort();
 const account = {login:"smoke",password:"temporary smoke fixture only"};
-const startServer = () => spawn("target/debug/player-server.exe",["serve"],{
+const startServer = () => spawn("target/"+profile+"/player-server.exe",["serve"],{
   env:{...process.env,PLAYER_SERVER_ADDR:new URL(origin).host,PLAYER_SERVER_DB:path.join(dir,"server.sqlite3")},
   stdio:"ignore", windowsHide:true
 });
@@ -64,7 +65,7 @@ try {
   delete env.PLAYER_SPOTIFY_CLIENT_ID;
   delete env.PLAYER_YANDEX_CLIENT_ID;
   delete env.PLAYER_YANDEX_CLIENT_SECRET;
-  gui=spawn("target/debug/player-gui.exe",[],{env,stdio:"ignore"});
+  gui=spawn("target/"+profile+"/player-gui.exe",[],{env,stdio:"ignore"});
   const tab=await waitFor(async () => (await (await fetch("http://127.0.0.1:"+inspect+"/json/list")).json()).find(x=>x.type==="page"&&x.webSocketDebuggerUrl));
   ws=new WebSocket(tab.webSocketDebuggerUrl);
   await once(ws,"open");
@@ -134,10 +135,11 @@ try {
     const {measureLibrary}=await import("./measure-library.mjs");
     for(const size of [100,1000,10000,50000]) {
       const result=await evaluate("("+measureLibrary.toString()+")("+size+")");
+      console.log("Library metrics", JSON.stringify(result));
       assert.ok(result.visibleRows<=100);
       assert.equal(result.queueRows,Math.min(size,100));
+      assert.ok(result.loadedCovers>=result.visibleCovers && result.loadedCovers<100);
       if(size>100) assert.equal(result.nextPage,"101–200 из "+size);
-      console.log("Library metrics", JSON.stringify(result));
     }
   }
   await capture("library");
@@ -220,7 +222,7 @@ try {
     assert.equal(await evaluate("flow"),null);
     console.log("Independent queue and empty flow verified");
   }
-  if (process.argv.includes("--mixed")) {
+  if (process.argv.includes("--mixed") || process.argv.includes("--soak")) {
     // Pretend the native file chooser registered a silent PCM fixture.
     // These paths only exist inside this run's isolated temporary directory.
     const {DatabaseSync} = await import("node:sqlite");
@@ -239,27 +241,33 @@ try {
       db.prepare("INSERT INTO queue_files(scope,id,path) VALUES(?,?,?)").run(origin+"/\n"+account.login,id,file);
     } finally { db.close(); }
     const audio = {service:"local",track_id:id,title:"silence.wav"};
-    const video = {service:"youtube",track_id:"jNQXAC9IVRw",title:"Public video"};
-    await evaluate("(()=>{queue.clear();for(const t of "+JSON.stringify([audio,video,audio])+")queue.add([t]);startEntry(queue.order[0]);return true;})()");
-    for(const [index,service] of [[0,"local"],[1,"youtube"],[2,"local"]]){
-      await waitFor(()=>evaluate("queue.index === "+index+" && localPlayback?.source === '"+service+"' && localPlayback.state === 'playing' && localPlayback.position > 0"),45000);
-      console.log("Playback confirmed",index,service);
-      assert.equal(await evaluate("document.querySelector('#open-queue').getBoundingClientRect().bottom <= document.querySelector('.topbar').getBoundingClientRect().top"),true);
-      assert.equal(await evaluate("document.querySelector('#library-message').textContent"),"");
-      await capture("playing-"+index);
-      if (index===0 && process.argv.includes("--media")) {
-        assert.equal(await evaluate("nativeMedia"),true,"SMTC subscription unavailable");
-        await waitFor(()=>evaluate("mediaPublished && JSON.parse(mediaSignature).status==='playing'"),1500);
-        await evaluate("mediaAction('pause')");
-        await waitFor(()=>evaluate("localPlayback?.state === 'paused' && mediaPublished"));
-        await evaluate("mediaAction('play')");
-        await waitFor(()=>evaluate("localPlayback?.state === 'playing' && mediaPublished"));
-        console.log("SMTC registered, UI transport pause and resume confirmed");
-      }
+    if (process.argv.includes("--soak")) {
+      const {measurePlayback}=await import("./measure-playback.mjs");
+      await measurePlayback(gui.pid,evaluate,audio);
     }
-    await waitFor(()=>evaluate("localPlayback?.state === 'finished'"));
-    assert.equal(await evaluate("youtube.active"),false);
-    await click("#local-close");
+    if (process.argv.includes("--mixed")) {
+      const video = {service:"youtube",track_id:"jNQXAC9IVRw",title:"Public video"};
+      await evaluate("(()=>{queue.clear();for(const t of "+JSON.stringify([audio,video,audio])+")queue.add([t]);startEntry(queue.order[0]);return true;})()");
+      for(const [index,service] of [[0,"local"],[1,"youtube"],[2,"local"]]){
+        await waitFor(()=>evaluate("queue.index === "+index+" && localPlayback?.source === '"+service+"' && localPlayback.state === 'playing' && localPlayback.position > 0"),45000);
+        console.log("Playback confirmed",index,service);
+        assert.equal(await evaluate("document.querySelector('#open-queue').getBoundingClientRect().bottom <= document.querySelector('.topbar').getBoundingClientRect().top"),true);
+        assert.equal(await evaluate("document.querySelector('#library-message').textContent"),"");
+        await capture("playing-"+index);
+        if (index===0 && process.argv.includes("--media")) {
+          assert.equal(await evaluate("nativeMedia"),true,"SMTC subscription unavailable");
+          await waitFor(()=>evaluate("mediaPublished && JSON.parse(mediaSignature).status==='playing'"),1500);
+          await evaluate("mediaAction('pause')");
+          await waitFor(()=>evaluate("localPlayback?.state === 'paused' && mediaPublished"));
+          await evaluate("mediaAction('play')");
+          await waitFor(()=>evaluate("localPlayback?.state === 'playing' && mediaPublished"));
+          console.log("SMTC registered, UI transport pause and resume confirmed");
+        }
+      }
+      await waitFor(()=>evaluate("localPlayback?.state === 'finished'"));
+      assert.equal(await evaluate("youtube.active"),false);
+      await click("#local-close");
+    }
   }
   if (verifyVideo) {
     await cdp("Network.enable");

@@ -203,7 +203,11 @@ function render() {
   }
   const body = $("tracks");
   const countShown = Math.min(visibleLimit,filtered.length);
-  while (body.childElementCount > countShown) body.lastElementChild.remove();
+  while (body.childElementCount > countShown) {
+    const row = body.lastElementChild;
+    coverObserver?.unobserve(row.querySelector("img"));
+    row.remove();
+  }
   for (let i=0; i<countShown; i++) {
     const row = body.children[i] ?? body.appendChild(trackRow());
     row.bindRecording(filtered[i]);

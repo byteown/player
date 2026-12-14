@@ -17,11 +17,12 @@ function currentRows(view) {
 }
 function clearRows() {
   orderedView = cachedRows = cachedHidden = cachedView = null;
+  coverObserver?.disconnect();
   $("tracks").replaceChildren();
 }
 function searchable(sources, hidden) {
   const search = sources.flatMap(t => [t.title, t.artist, t.album, t.version]).join("\n").toLocaleLowerCase("ru");
-  return {sources, hidden, search};
+  return {sources, hidden, search, track:sources.length === 1 ? sources[0] : null};
 }
 function libraryRows(view) {
   if (!view.recordings?.length) {
@@ -63,7 +64,7 @@ function orderRows(rows, filter, sort) {
     if (row.hidden !== (filter === "hidden")) continue;
     if (filter === "own" && !row.sources.some(t => t.own)) continue;
     if (providers[filter] && !row.sources.some(t => t.service === filter)) continue;
-    result.push({...row, track:selectedSource(row, filter)});
+    result.push(row.track ? row : {...row, track:selectedSource(row, filter)});
   }
   if (sort === "newest") result.reverse();
   if (["title","artist","album","duration"].includes(sort)) {
@@ -93,6 +94,24 @@ async function toggleHidden(row) {
   } finally {
     busy = false;
   }
+}
+
+// Chromium may fetch every new src on an already loaded lazy image.
+// Delay assigning the URL until the row is near the scroll viewport.
+let coverObserver;
+function bindCover(image, url) {
+  if (image.dataset.cover === url) return;
+  coverObserver ??= new IntersectionObserver(entries=>{
+    for (const {target,isIntersecting} of entries) {
+      if (!isIntersecting || !target.isConnected) continue;
+      coverObserver.unobserve(target);
+      target.src = target.dataset.cover;
+    }
+  }, {root:$("workspace"),rootMargin:"320px 0px"});
+  coverObserver.unobserve(image);
+  image.dataset.cover = url;
+  if (image.getAttribute("src") !== "artwork.svg") image.src = "artwork.svg";
+  if (url !== "artwork.svg") coverObserver.observe(image);
 }
 
 function trackRow() {
@@ -169,7 +188,7 @@ function trackRow() {
       line.hidden = !value;
     }
     const cover = track.cover || row.sources.find(s => s.cover)?.cover || "artwork.svg";
-    if (image.dataset.cover !== cover) image.src = image.dataset.cover = cover;
+    bindCover(image,cover);
     const origin = [track.own && "Player", track.imported && name].filter(Boolean).join(", ");
     localText(note,"Лайк · " + origin);
     if (row.sources.length === 1) {
