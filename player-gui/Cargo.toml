@@ -11,6 +11,7 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 [features]
 custom-protocol = ["tauri/custom-protocol"]
 spotify-playback = ["player-services/spotify-playback"]
+yandex-playback = ["player-services/yandex-playback"]
 
 [build-dependencies]
 tauri-build = "2"
@@ -18,7 +19,7 @@ tauri-build = "2"
 [dependencies]
 player-core = {path = "../player-core"}
 player-library = { path = "../player-library", features = ["sqlite"] }
-player-services = { path = "../player-services", features = ["spotify"] }
+player-services = { path = "../player-services", features = ["spotify", "yandex"] }
 rusqlite = { version = "0.44.0", features = ["bundled"] }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"

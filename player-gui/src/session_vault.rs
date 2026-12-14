@@ -49,7 +49,7 @@ impl SessionVault {
     }
 }
 
-impl player_services::spotify::Credentials for SessionVault {
+impl player_services::CredentialStore for SessionVault {
     fn load(&self) -> std::io::Result<Option<Vec<u8>>> {
         self.read()
     }

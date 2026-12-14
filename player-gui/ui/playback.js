@@ -27,15 +27,15 @@ function renderPlayback(snapshot, error = "") {
   if ($("local-player").hidden) return;
 
   const stopped = !hasTrack || snapshot.finished;
-  const spotify = snapshot?.source === "spotify";
+  const service = providers[snapshot?.source];
   const waiting = snapshot?.state === "loading" || snapshot?.state === "buffering";
   localText($("local-title"), snapshot?.title || "Локальный плеер");
-  localText($("local-status"), spotify
-    ? (waiting ? "Загрузка Spotify…" : "Spotify")
+  localText($("local-status"), service
+    ? (waiting ? "Загрузка…" : service)
     : stopped ? (hasTrack ? "Очередь завершена" : "") : "Локальный файл");
   $("local-prev").disabled = !snapshot?.has_previous;
   $("local-next").disabled = !snapshot?.has_next;
-  localToggle.disabled = !hasTrack || waiting || (spotify && stopped);
+  localToggle.disabled = !hasTrack || waiting || Boolean(service && stopped);
   const canPlay = stopped || snapshot.paused;
   const toggleLabel = canPlay ? "Воспроизвести" : "Пауза";
   localText(localToggle, canPlay ? "▶" : "Ⅱ");
@@ -43,7 +43,7 @@ function renderPlayback(snapshot, error = "") {
   localToggle.title = toggleLabel;
 
   const duration = snapshot?.duration;
-  localSeek.disabled = stopped || waiting || !(duration > 0);
+  localSeek.disabled = stopped || waiting || !snapshot?.seekable || !(duration > 0);
   const position = snapshot?.position || 0;
   if (!localSeek.matches(":active")) {
     localSeek.max = duration > 0 ? duration : 1;
@@ -55,12 +55,12 @@ function renderPlayback(snapshot, error = "") {
   localVolume.disabled = !hasTrack;
 }
 
-async function playSpotify(track) {
+async function playProvider(track, command) {
   const action = ++playbackAction;
   playbackRequests++;
-  renderPlayback(null, "Подключаем Spotify…");
+  renderPlayback(null, "Подключаем источник…");
   try {
-    const snapshot = await invoke("play_spotify", { trackId: track.track_id, title: track.title });
+    const snapshot = await invoke("play_" + command, { trackId: track.track_id, title: track.title });
     if (action === playbackAction) renderPlayback(snapshot);
   } catch (error) {
     if (action === playbackAction) renderPlayback(null, String(error));

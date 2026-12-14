@@ -5,7 +5,6 @@ mod playback;
 mod tests;
 
 use std::{
-    io,
     num::NonZeroUsize,
     time::{Duration, SystemTime},
 };
@@ -21,16 +20,12 @@ const ACCOUNTS: &str = "https://accounts.spotify.com/api/token";
 const API: &str = "https://api.spotify.com/v1";
 const PAGE_LIMIT: usize = 50;
 
-pub trait Credentials: Send {
-    fn load(&self) -> io::Result<Option<Vec<u8>>>;
-    fn store(&self, payload: &mut [u8]) -> io::Result<()>;
-    fn clear(&self) -> io::Result<()>;
-}
+use crate::CredentialStore;
 
 pub struct Spotify {
     client_id: String,
     agent: ureq::Agent,
-    vault: Box<dyn Credentials>,
+    vault: Box<dyn CredentialStore>,
     session: Option<Session>,
     pending: Option<PendingAuth>,
 }
@@ -115,7 +110,7 @@ struct Matches {
 }
 
 impl Spotify {
-    pub fn new(client_id: &str, vault: Box<dyn Credentials>) -> Result<Self, Error> {
+    pub fn new(client_id: &str, vault: Box<dyn CredentialStore>) -> Result<Self, Error> {
         if client_id.len() != 32 || !client_id.bytes().all(|b| b.is_ascii_hexdigit()) {
             return Err(Error::InvalidResponse);
         }

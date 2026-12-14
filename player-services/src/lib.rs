@@ -4,6 +4,8 @@ mod catalog;
 mod playback;
 #[cfg(feature = "spotify")]
 pub mod spotify;
+#[cfg(feature = "yandex")]
+pub mod yandex;
 
 pub use catalog::{
     Catalog, CatalogCapabilities, LikePage, LikeSnapshot, SyncLimits, read_all_likes,
@@ -64,4 +66,10 @@ pub trait Accounts: Send {
     /// Restore and, if needed, refresh credentials from platform storage.
     fn restore(&mut self) -> Result<Option<ConnectionInfo>, Error>;
     fn disconnect(&mut self) -> Result<(), Error>;
+}
+
+pub trait CredentialStore: Send {
+    fn load(&self) -> std::io::Result<Option<Vec<u8>>>;
+    fn store(&self, payload: &mut [u8]) -> std::io::Result<()>;
+    fn clear(&self) -> std::io::Result<()>;
 }

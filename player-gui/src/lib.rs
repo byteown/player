@@ -129,17 +129,16 @@ async fn play_spotify(
     {
         let client = Arc::clone(client.inner());
         player
-            .spotify(
+            .open_service(
+                player_library::Service::Spotify,
                 title,
                 Box::new(move || {
-                    client.spotify_play(&track_id).map_err(|error| {
-            match error {
-                ClientError::SpotifyConfiguration | ClientError::SpotifyDisconnected =>
-                    "Подключи аккаунт Spotify в настройках Player.",
-                ClientError::SpotifyRateLimited => "Spotify временно ограничил запросы.",
-                _ => "Не удалось запустить трек Spotify. Проверь подписку и доступность записи.",
-            }
-        })
+                    client.spotify_play(&track_id).map_err(|error| match error {
+                        ClientError::SpotifyConfiguration | ClientError::SpotifyDisconnected =>
+                            "Подключи аккаунт Spotify в настройках Player.",
+                        ClientError::SpotifyRateLimited => "Spotify временно ограничил запросы.",
+                        _ => "Не удалось запустить трек Spotify. Проверь подписку и доступность записи.",
+                    })
                 }),
             )
             .await
@@ -152,7 +151,88 @@ async fn play_spotify(
 }
 
 #[tauri::command]
-async fn sign_out(client: State<'_, Arc<Client>>) -> Result<(), ClientError> {
+async fn yandex_status(
+    client: State<'_, Arc<Client>>,
+) -> Result<client::YandexStatus, ClientError> {
+    request(client, Client::yandex_status).await
+}
+
+#[tauri::command]
+async fn yandex_begin(
+    app: AppHandle,
+    client: State<'_, Arc<Client>>,
+) -> Result<String, ClientError> {
+    let (url, user_code) = request(client.clone(), Client::yandex_begin).await?;
+    if app.opener().open_url(url.as_str(), None::<&str>).is_err() {
+        let _ = request(client, Client::yandex_cancel).await;
+        return Err(ClientError::YandexUnavailable);
+    }
+    Ok(user_code)
+}
+
+#[tauri::command]
+async fn yandex_finish(client: State<'_, Arc<Client>>) -> Result<bool, ClientError> {
+    request(client, Client::yandex_finish).await
+}
+
+#[tauri::command]
+async fn yandex_cancel(client: State<'_, Arc<Client>>) -> Result<(), ClientError> {
+    request(client, Client::yandex_cancel).await
+}
+
+#[tauri::command]
+async fn yandex_import(client: State<'_, Arc<Client>>) -> Result<(), ClientError> {
+    request(client, Client::yandex_import).await
+}
+
+#[tauri::command]
+async fn yandex_disconnect(client: State<'_, Arc<Client>>) -> Result<(), ClientError> {
+    request(client, Client::yandex_disconnect).await
+}
+
+#[tauri::command]
+fn yandex_embedded_available() -> bool {
+    cfg!(feature = "yandex-playback")
+}
+
+#[tauri::command]
+async fn play_yandex(
+    player: State<'_, audio::Playback>,
+    client: State<'_, Arc<Client>>,
+    track_id: String,
+    title: String,
+) -> Result<audio::Snapshot, &'static str> {
+    #[cfg(feature = "yandex-playback")]
+    {
+        let client = Arc::clone(client.inner());
+        player
+            .open_service(
+                player_library::Service::YandexMusic,
+                title,
+                Box::new(move || {
+                    client.yandex_play(&track_id).map_err(|error| match error {
+                        ClientError::YandexConfiguration | ClientError::YandexDisconnected =>
+                            "Подключи аккаунт Яндекс Музыки в настройках Player.",
+                        ClientError::YandexRateLimited => "Яндекс Музыка временно ограничила запросы.",
+                        _ => "Не удалось запустить трек Яндекс Музыки. Проверь подписку и доступность записи.",
+                    })
+                }),
+            )
+            .await
+    }
+    #[cfg(not(feature = "yandex-playback"))]
+    {
+        let _ = (player, client, track_id, title);
+        Err("В этой сборке встроенный плеер Яндекс Музыки недоступен.")
+    }
+}
+
+#[tauri::command]
+async fn sign_out(
+    client: State<'_, Arc<Client>>,
+    audio: State<'_, audio::Playback>,
+) -> Result<(), ClientError> {
+    let _ = audio.close_service().await;
     request(client, Client::sign_out).await
 }
 
@@ -321,6 +401,14 @@ pub fn run() {
             spotify_disconnect,
             spotify_embedded_available,
             play_spotify,
+            yandex_status,
+            yandex_begin,
+            yandex_finish,
+            yandex_cancel,
+            yandex_import,
+            yandex_disconnect,
+            yandex_embedded_available,
+            play_yandex,
             guest_active,
             enter_guest,
             leave_guest,

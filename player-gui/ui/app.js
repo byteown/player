@@ -25,6 +25,11 @@ const errors = {
   spotify_disconnected: "Spotify не подключён или авторизация прервана.",
   spotify_unavailable: "Не удалось связаться со Spotify или прочитать библиотеку.",
   spotify_rate_limited: "Spotify временно ограничил запросы. Повтори позже.",
+  yandex_configuration: "Укажи Client ID Яндекс Музыки в настройках запуска Player.",
+  yandex_disconnected: "Яндекс Музыка не подключена или авторизация прервана.",
+  yandex_unavailable: "Не удалось связаться с Яндекс Музыкой или прочитать библиотеку.",
+  yandex_rate_limited: "Яндекс Музыка временно ограничила запросы. Повтори позже.",
+  yandex_conflict: "Библиотека изменилась во время импорта. Обнови её и попробуй снова.",
   spotify_conflict: "Библиотека изменилась во время импорта. Обнови её и попробуй снова.",
   invalid_track: "Проверь название и ссылку на трек Spotify, Яндекс Музыки или YouTube.",
   unavailable: "Сервер недоступен. Проверь подключение и повтори.",
@@ -45,11 +50,14 @@ let busy = true;
 let registering = false;
 let guestMode = false;
 let returningToGuest = false;
-let spotifyEmbedded = false;
-invoke("spotify_embedded_available").then((available) => {
-  spotifyEmbedded = available;
-  if (library) render();
-}).catch(() => {});
+const embeddedProviders = new Set();
+const providerCommands = { spotify: "spotify", yandex_music: "yandex" };
+for (const [service, command] of Object.entries(providerCommands)) {
+  invoke(command + "_embedded_available").then((available) => {
+    if (available) embeddedProviders.add(service);
+    if (library) render();
+  }).catch(() => {});
+}
 
 function message(id, text = "") {
   const element = $(id);
@@ -190,14 +198,14 @@ function trackRow(track) {
   title.className = "song";
   title.textContent = track.title;
   const providerName = providers[track.service] ?? track.service;
-  const embedded = track.service === "spotify" && spotifyEmbedded && !guestMode;
+  const embedded = embeddedProviders.has(track.service) && !guestMode;
   title.setAttribute("aria-label", embedded
     ? `Воспроизвести «${track.title}»`
     : `Открыть «${track.title}» в ${providerName}`);
   title.addEventListener("click", async () => {
     message("library-message");
     try {
-      if (embedded) await playSpotify(track);
+      if (embedded) await playProvider(track, providerCommands[track.service]);
       else await invoke("open_track", { service: track.service, trackId: track.track_id });
     } catch (error) {
       message("library-message", errors[error] ?? errors.unexpected);
@@ -384,88 +392,95 @@ $("settings-register").addEventListener("click", () => {
   if (guestMode && !busy) showSignin("", true, true);
 });
 
-let spotifyBusy = false;
-let spotifyGeneration = 0;
-const spotifyButtons = ["spotify-connect", "spotify-reload", "spotify-disconnect"];
+function bindConnection(prefix, label) {
+  let busy = false;
+  let generation = 0;
+  const connect = $(prefix + "-connect");
+  const reload = $(prefix + "-reload");
+  const disconnect = $(prefix + "-disconnect");
+  const statusText = $(prefix + "-status");
+  const errorId = prefix + "-error";
 
-function providerBusy(value) {
-  spotifyBusy = value;
-  for (const id of spotifyButtons) $(id).disabled = value;
-}
-
-async function updateSpotifyStatus() {
-  const status = await invoke("spotify_status");
-  $("spotify-connect").hidden = !status.configured || status.connected;
-  $("spotify-reload").hidden = !status.connected;
-  $("spotify-disconnect").hidden = !status.configured || !(status.account || status.connected);
-  if (!status.configured) {
-    $("spotify-status").textContent = "Для подключения нужен Client ID Spotify.";
-  } else if (status.account) {
-    const time = status.account.last_sync_at;
-    const detail = time
-      ? ` · импорт ${new Date(time * 1000).toLocaleString("ru")}`
-      : " · импорт ещё не завершён";
-    $("spotify-status").textContent = status.account.display_name + detail;
-  } else {
-    $("spotify-status").textContent = "Аккаунт не подключён.";
-  }
-}
-
-async function runSpotify(action) {
-  if (spotifyBusy) return;
-  providerBusy(true);
-  message("spotify-error");
-  try {
-    await action();
-    await updateSpotifyStatus();
-  } catch (error) {
-    $("spotify-status").textContent = "Не удалось обновить состояние подключения.";
-    if (error !== "signed_out") {
-      try { await updateSpotifyStatus(); } catch { /* Keep the original error visible. */ }
+  async function update() {
+    const status = await invoke(prefix + "_status");
+    connect.hidden = !status.configured || status.connected;
+    reload.hidden = !status.connected;
+    disconnect.hidden = !status.configured || !(status.account || status.connected);
+    if (!status.configured) {
+      statusText.textContent = "Для подключения нужен Client ID " + label + ".";
+    } else if (status.account) {
+      const time = status.account.last_sync_at;
+      const detail = time
+        ? " · импорт " + new Date(time * 1000).toLocaleString("ru")
+        : " · импорт ещё не завершён";
+      statusText.textContent = status.account.display_name + detail;
+    } else {
+      statusText.textContent = "Аккаунт не подключён.";
     }
-    message("spotify-error", errors[error] ?? errors.unexpected);
-    if (error === "signed_out") actionError(error, "spotify-error");
-  } finally {
-    providerBusy(false);
   }
+
+  async function run(action) {
+    if (busy) return;
+    busy = true;
+    for (const button of [connect, reload, disconnect]) button.disabled = true;
+    message(errorId);
+    try {
+      await action();
+      if (connectionsDialog.open) await update();
+    } catch (error) {
+      statusText.textContent = "Не удалось обновить состояние подключения.";
+      if (error !== "signed_out" && connectionsDialog.open) {
+        try { await update(); } catch { /* Show the original error. */ }
+      }
+      message(errorId, errors[error] ?? errors.unexpected);
+      if (error === "signed_out") actionError(error, errorId);
+    } finally {
+      busy = false;
+      for (const button of [connect, reload, disconnect]) button.disabled = false;
+    }
+  }
+
+  async function importLikes() {
+    statusText.textContent = "Импортируем лайки…";
+    await invoke(prefix + "_import");
+    await refresh(true);
+  }
+
+  connectionsDialog.addEventListener("close", () => {
+    generation++;
+    invoke(prefix + "_cancel").catch(() => {});
+  });
+
+  connect.addEventListener("click", () => run(async () => {
+    const attempt = ++generation;
+    const userCode = await invoke(prefix + "_begin");
+    statusText.textContent = typeof userCode === "string"
+      ? "Введи код " + userCode + " на открытой странице."
+      : "Подтверди подключение на открытой странице.";
+    while (attempt === generation && connectionsDialog.open) {
+      if (await invoke(prefix + "_finish")) {
+        await importLikes();
+        return;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 750));
+    }
+  }));
+  reload.addEventListener("click", () => run(importLikes));
+  disconnect.addEventListener("click", () => run(async () => {
+    await invoke(prefix + "_disconnect");
+    await refresh(true);
+  }));
+  return () => run(async () => {});
 }
 
+const refreshSpotify = bindConnection("spotify", "Spotify");
+const refreshYandex = bindConnection("yandex", "Яндекс Музыки");
 $("open-connections").addEventListener("click", () => {
   settingsDialog.close();
   connectionsDialog.showModal();
-  runSpotify(async () => {});
+  refreshSpotify();
+  refreshYandex();
 });
-
-connectionsDialog.addEventListener("close", () => {
-  spotifyGeneration++;
-  invoke("spotify_cancel").catch(() => {});
-});
-
-$("spotify-connect").addEventListener("click", () => runSpotify(async () => {
-  const generation = ++spotifyGeneration;
-  await invoke("spotify_begin");
-  $("spotify-status").textContent = "Подтверди подключение в открытой вкладке Spotify.";
-  while (generation === spotifyGeneration && connectionsDialog.open) {
-    if (await invoke("spotify_finish")) {
-      $("spotify-status").textContent = "Импортируем лайки…";
-      await invoke("spotify_import");
-      await refresh(true);
-      break;
-    }
-    await new Promise((resolve) => setTimeout(resolve, 750));
-  }
-}));
-
-$("spotify-reload").addEventListener("click", () => runSpotify(async () => {
-  $("spotify-status").textContent = "Импортируем лайки…";
-  await invoke("spotify_import");
-  await refresh(true);
-}));
-
-$("spotify-disconnect").addEventListener("click", () => runSpotify(async () => {
-  await invoke("spotify_disconnect");
-  await refresh(true);
-}));
 
 $("signout").addEventListener("click", async () => {
   if (busy || guestMode) return;

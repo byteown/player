@@ -52,6 +52,8 @@ try {
     WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS:"--remote-debugging-address=127.0.0.1 --remote-debugging-port="+inspect
   };
   delete env.PLAYER_SPOTIFY_CLIENT_ID;
+  delete env.PLAYER_YANDEX_CLIENT_ID;
+  delete env.PLAYER_YANDEX_CLIENT_SECRET;
   gui=spawn("target/debug/player-gui.exe",[],{env,stdio:"ignore"});
   const tab=await waitFor(async () => (await (await fetch("http://127.0.0.1:"+inspect+"/json/list")).json()).find(x=>x.type==="page"&&x.webSocketDebuggerUrl));
   ws=new WebSocket(tab.webSocketDebuggerUrl);
@@ -87,6 +89,8 @@ try {
   await evaluate("document.querySelector('#open-connections').click()");
   await waitFor(()=>evaluate("document.querySelector('#spotify-status')?.textContent?.includes('Client ID')"));
   assert.equal(await evaluate("document.querySelector('#spotify-connect').hidden"),true);
+  await waitFor(()=>evaluate("document.querySelector('#yandex-status')?.textContent?.includes('Client ID')"));
+  assert.equal(await evaluate("document.querySelector('#yandex-connect').hidden"),true);
   await cdp("Emulation.setDeviceMetricsOverride",{width:375,height:720,deviceScaleFactor:1,mobile:false});
   assert.equal(await evaluate("document.documentElement.scrollWidth <= innerWidth"),true);
   await evaluate("document.querySelector('#connections-dialog').close()");

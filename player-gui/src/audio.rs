@@ -5,7 +5,8 @@ use std::{
     time::Duration,
 };
 
-use player_core::{LibError, Player, Queue};
+use player_core::{LibError, PlaybackFailure, Player, Queue};
+use player_library::Service;
 use player_services::{PlaybackSession, PlayerEvent, PlayerState};
 use serde::{Deserialize, Serialize};
 use tokio::sync::oneshot;
@@ -29,6 +30,7 @@ pub struct Snapshot {
     title: Option<String>,
     source: &'static str,
     state: &'static str,
+    seekable: bool,
     paused: bool,
     finished: bool,
     position: f64,
@@ -41,15 +43,17 @@ pub struct Snapshot {
 
 enum Action {
     Open(Vec<PathBuf>),
-    #[cfg(feature = "spotify-playback")]
-    Spotify {
+    #[cfg(any(feature = "spotify-playback", feature = "yandex-playback"))]
+    OpenService {
+        service: Service,
         title: String,
         start: StartService,
     },
+    CloseService,
     Control(Control),
 }
 
-#[cfg(feature = "spotify-playback")]
+#[cfg(any(feature = "spotify-playback", feature = "yandex-playback"))]
 type StartService = Box<dyn FnOnce() -> Result<Box<dyn PlaybackSession>, &'static str> + Send>;
 
 struct Request {
@@ -83,13 +87,23 @@ impl Playback {
         self.send(Action::Open(paths)).await
     }
 
-    #[cfg(feature = "spotify-playback")]
-    pub async fn spotify(
+    #[cfg(any(feature = "spotify-playback", feature = "yandex-playback"))]
+    pub async fn open_service(
         &self,
+        service: Service,
         title: String,
         start: StartService,
     ) -> Result<Snapshot, &'static str> {
-        self.send(Action::Spotify { title, start }).await
+        self.send(Action::OpenService {
+            service,
+            title,
+            start,
+        })
+        .await
+    }
+
+    pub async fn close_service(&self) -> Result<Snapshot, &'static str> {
+        self.send(Action::CloseService).await
     }
 
     async fn send(&self, action: Action) -> Result<Snapshot, &'static str> {
@@ -117,6 +131,7 @@ struct ServicePlayback {
     position: Duration,
     duration: Option<Duration>,
     state: PlayerState,
+    service: Service,
 }
 
 #[derive(Clone, Copy)]
@@ -169,8 +184,13 @@ impl LocalPlayback {
             if let Some(request) = request {
                 match request.action {
                     Action::Open(paths) => self.open(paths),
-                    #[cfg(feature = "spotify-playback")]
-                    Action::Spotify { title, start } => self.open_spotify(title, start),
+                    #[cfg(any(feature = "spotify-playback", feature = "yandex-playback"))]
+                    Action::OpenService {
+                        service,
+                        title,
+                        start,
+                    } => self.open_service(service, title, start),
+                    Action::CloseService => self.close_service(),
                     Action::Control(control) => self.control(control),
                 }
                 self.advance_finished();
@@ -248,6 +268,18 @@ impl LocalPlayback {
             self.poll_service();
             return;
         }
+        if let Some(failure) = self.player.as_ref().and_then(Player::failure) {
+            self.player = None;
+            self.finished = true;
+            self.message = Some(
+                match failure {
+                    PlaybackFailure::Output => "Сбой устройства вывода звука.",
+                    PlaybackFailure::Decode => "Не удалось дочитать аудиофайл.",
+                }
+                .into(),
+            );
+            return;
+        }
         if self.player.as_ref().is_some_and(Player::is_finished)
             && !self.load(self.queue.clone(), Direction::Next)
         {
@@ -291,7 +323,8 @@ impl LocalPlayback {
         if let Some(service) = &self.service {
             return Snapshot {
                 title: Some(service.title.clone()),
-                source: "spotify",
+                source: service.service.as_str(),
+                seekable: service.service == Service::Spotify,
                 state: state_label(service.state),
                 paused: service.state == PlayerState::Paused,
                 finished: matches!(
@@ -309,6 +342,7 @@ impl LocalPlayback {
         Snapshot {
             title: self.queue.current_track().map(track_name),
             source: "local",
+            seekable: true,
             state: if self.finished {
                 "finished"
             } else if self.player.as_ref().is_some_and(Player::is_paused) {
@@ -334,8 +368,8 @@ impl LocalPlayback {
         }
     }
 
-    #[cfg(feature = "spotify-playback")]
-    fn open_spotify(&mut self, title: String, start: StartService) {
+    #[cfg(any(feature = "spotify-playback", feature = "yandex-playback"))]
+    fn open_service(&mut self, service: Service, title: String, start: StartService) {
         self.close_service();
         self.player = None;
         self.queue = Queue::new(Vec::new());
@@ -363,6 +397,7 @@ impl LocalPlayback {
             position: Duration::ZERO,
             duration: None,
             state,
+            service,
         });
     }
 
@@ -401,7 +436,7 @@ impl LocalPlayback {
             _ => Ok(()),
         };
         if result.is_err() {
-            self.message = Some("Не удалось выполнить команду Spotify.".into());
+            self.message = Some("Не удалось выполнить команду плеера.".into());
         }
         true
     }
@@ -423,7 +458,7 @@ impl LocalPlayback {
                     service.state = state;
                     if matches!(state, PlayerState::Finished | PlayerState::Failed(_)) {
                         if let PlayerState::Failed(error) = state {
-                            self.message = Some(spotify_playback_error(error).into());
+                            self.message = Some(service_playback_error(error).into());
                         }
                         let _ = session.stop();
                         service.session = None;
@@ -433,7 +468,7 @@ impl LocalPlayback {
                 Ok(None) => break,
                 Err(error) => {
                     service.state = PlayerState::Failed(error);
-                    self.message = Some(spotify_playback_error(error).into());
+                    self.message = Some(service_playback_error(error).into());
                     let _ = session.stop();
                     service.session = None;
                     break;
@@ -454,13 +489,11 @@ fn state_label(state: PlayerState) -> &'static str {
     }
 }
 
-fn spotify_playback_error(error: player_services::Error) -> &'static str {
+fn service_playback_error(error: player_services::Error) -> &'static str {
     match error {
         player_services::Error::PlaybackDevice => "Не удалось открыть устройство вывода звука.",
-        player_services::Error::TrackUnavailable => {
-            "Этот трек недоступен для воспроизведения в Spotify."
-        }
-        _ => "Воспроизведение Spotify прервалось.",
+        player_services::Error::TrackUnavailable => "Этот трек недоступен для воспроизведения.",
+        _ => "Воспроизведение прервалось.",
     }
 }
 
@@ -501,7 +534,8 @@ mod service_tests {
         let mut audio = LocalPlayback::new();
         let stopped = Arc::new(AtomicUsize::new(0));
         let first = stopped.clone();
-        audio.open_spotify(
+        audio.open_service(
+            Service::Spotify,
             "First".into(),
             Box::new(move || {
                 Ok(Box::new(Fixture {
@@ -522,7 +556,8 @@ mod service_tests {
         assert_eq!(audio.snapshot().position, 31.0);
         let second = stopped.clone();
         let previous = stopped.clone();
-        audio.open_spotify(
+        audio.open_service(
+            Service::Spotify,
             "Second".into(),
             Box::new(move || {
                 assert_eq!(previous.load(Ordering::Relaxed), 1);
