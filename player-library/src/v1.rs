@@ -87,7 +87,7 @@ impl Track {
 
 // API v1 historically accepted opaque IDs. A playback adapter must also
 // verify the provider's more specific syntax before constructing a URL.
-fn valid_track_id(track_id: &str) -> bool {
+pub(crate) fn valid_track_id(track_id: &str) -> bool {
     (1..=128).contains(&track_id.len())
         && track_id
             .bytes()
