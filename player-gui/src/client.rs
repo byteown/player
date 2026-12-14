@@ -1,5 +1,9 @@
 use std::{net::IpAddr, sync::Mutex, time::Duration};
 
+use crate::session_vault::SessionVault;
+
+#[cfg(all(test, windows))]
+mod tests;
 use serde::{Deserialize, Serialize};
 use url::{Host, Url};
 
@@ -9,6 +13,38 @@ pub use player_library::v1::{Change, Service, Snapshot as Library, Track};
 #[derive(Deserialize)]
 struct Session {
     token: String,
+    expires_at: i64,
+}
+
+#[derive(Deserialize, Serialize)]
+struct SavedSession {
+    token: String,
+    expires_at: i64,
+    login: String,
+}
+
+impl SavedSession {
+    fn is_valid(&self) -> bool {
+        self.token.len() == 64
+            && self.token.bytes().all(|b| b.is_ascii_hexdigit())
+            && (3..=64).contains(&self.login.len())
+            && self
+                .login
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+    }
+
+    fn expired(&self) -> bool {
+        std::time::UNIX_EPOCH
+            .elapsed()
+            .is_ok_and(|age| self.expires_at <= 0 || age.as_secs() >= self.expires_at as u64)
+    }
+}
+
+#[derive(Serialize)]
+pub struct RestoredSession {
+    login: String,
+    library: Library,
 }
 
 #[derive(Serialize)]
@@ -32,6 +68,7 @@ pub enum ClientError {
     GuestNoticeRequired,
     GuestUnavailable,
     SignedOut,
+    SessionStorage,
     InvalidTrack,
     Unavailable,
     TooManyRequests,
@@ -41,7 +78,8 @@ pub enum ClientError {
 pub struct Client {
     base_url: Url,
     agent: ureq::Agent,
-    session: Mutex<Option<Session>>,
+    session: Mutex<Option<SavedSession>>,
+    vault: SessionVault,
 }
 
 impl Client {
@@ -71,6 +109,7 @@ impl Client {
         }
 
         Some(Self {
+            vault: SessionVault::new(base_url.as_str()),
             base_url,
             agent: config.build().into(),
             session: Mutex::new(None),
@@ -104,7 +143,19 @@ impl Client {
             .body_mut()
             .read_json()
             .map_err(|_| ClientError::Unexpected)?;
+        let session = SavedSession {
+            token: session.token,
+            expires_at: session.expires_at,
+            login: credentials.login.to_ascii_lowercase(),
+        };
+        if !session.is_valid() || session.expired() {
+            return Err(ClientError::Unexpected);
+        }
         let library = self.read_library(&session.token)?;
+        let mut encoded = serde_json::to_vec(&session).map_err(|_| ClientError::Unexpected)?;
+        self.vault
+            .write(&mut encoded)
+            .map_err(|_| ClientError::SessionStorage)?;
         *current = Some(session);
 
         Ok(library)
@@ -112,6 +163,9 @@ impl Client {
 
     pub fn sign_out(&self) -> Result<(), ClientError> {
         let mut current = self.session.lock().map_err(|_| ClientError::Unexpected)?;
+        if let Some(session) = current.as_ref() {
+            self.remove_saved(&session.token)?;
+        }
         if let Some(session) = current.take() {
             let response = self
                 .agent
@@ -122,6 +176,55 @@ impl Client {
             validate_status(response.status().as_u16())?;
         }
 
+        Ok(())
+    }
+
+    pub fn restore(&self) -> Result<Option<RestoredSession>, ClientError> {
+        let mut current = self.session.lock().map_err(|_| ClientError::Unexpected)?;
+        let Some(saved) = self.read_saved()? else {
+            return Ok(None);
+        };
+        if saved.expired() {
+            self.remove_saved(&saved.token)?;
+            *current = None;
+            return Err(ClientError::SignedOut);
+        }
+        match self.read_library(&saved.token) {
+            Ok(library) => {
+                let login = saved.login.clone();
+                *current = Some(saved);
+                Ok(Some(RestoredSession { login, library }))
+            }
+            Err(ClientError::SignedOut) => {
+                self.remove_saved(&saved.token)?;
+                *current = None;
+                Err(ClientError::SignedOut)
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    fn read_saved(&self) -> Result<Option<SavedSession>, ClientError> {
+        let Some(bytes) = self.vault.read().map_err(|_| ClientError::SessionStorage)? else {
+            return Ok(None);
+        };
+        let saved: SavedSession =
+            serde_json::from_slice(&bytes).map_err(|_| ClientError::SessionStorage)?;
+        if !saved.is_valid() {
+            return Err(ClientError::SessionStorage);
+        }
+        Ok(Some(saved))
+    }
+
+    fn remove_saved(&self, token: &str) -> Result<(), ClientError> {
+        if self
+            .read_saved()?
+            .is_some_and(|session| session.token == token)
+        {
+            self.vault
+                .clear()
+                .map_err(|_| ClientError::SessionStorage)?;
+        }
         Ok(())
     }
 

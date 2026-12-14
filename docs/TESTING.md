@@ -35,3 +35,7 @@ Windows 10 Pro, Rust 1.100.1 MSVC x64, исходная ревизия `a570cb6`
 ## M1.3
 
 На Windows прошли cargo check, 27 тестов workspace, fmt и Clippy. Проверены старые базы, повторное открытие, откат DDL, разделение собственного и импортированного лайка.
+
+## M2.1
+
+Прошли два целевых Windows-теста с Credential Manager и локальным HTTP: восстановление, истечение, удалённый отзыв и выход. Прошли cargo check, Clippy и node --check для M2.1.

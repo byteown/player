@@ -2,6 +2,7 @@ mod audio;
 mod client;
 mod guest;
 mod links;
+mod session_vault;
 
 use std::sync::Arc;
 
@@ -65,6 +66,13 @@ async fn register_account(
     password: String,
 ) -> Result<Library, ClientError> {
     request(client, move |client| client.register(login, password)).await
+}
+
+#[tauri::command]
+async fn restore_session(
+    client: State<'_, Arc<Client>>,
+) -> Result<Option<client::RestoredSession>, ClientError> {
+    request(client, Client::restore).await
 }
 
 #[tauri::command]
@@ -205,6 +213,7 @@ pub fn run() {
             sign_in,
             register_account,
             sign_out,
+            restore_session,
             guest_active,
             enter_guest,
             leave_guest,

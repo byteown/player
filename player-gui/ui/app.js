@@ -18,6 +18,7 @@ const errors = {
   login_unavailable: "Не удалось создать аккаунт с таким логином. Выбери другой или войди.",
   guest_unavailable: "Не удалось открыть локальную библиотеку. Попробуй ещё раз.",
   signed_out: "Сессия истекла. Войди снова.",
+  session_storage: "Не удалось получить доступ к защищённому хранилищу Windows.",
   invalid_track: "Проверь название и ссылку на трек Spotify, Яндекс Музыки или YouTube.",
   unavailable: "Сервер недоступен. Проверь подключение и повтори.",
   too_many_requests: "Слишком много запросов. Повтори через минуту.",
@@ -345,11 +346,16 @@ $("settings-register").addEventListener("click", () => {
 $("signout").addEventListener("click", async () => {
   if (busy || guestMode) return;
   busy = true;
-  showSignin();
   try {
     await invoke("sign_out");
-  } catch {
-    message("signin-error", "Ты вышел из приложения. Сервер не подтвердил завершение сессии.");
+    showSignin();
+  } catch (error) {
+    if (error === "session_storage") {
+      settingsDialog.close();
+      message("library-message", errors.session_storage);
+    } else {
+      showSignin("Ты вышел из приложения. Сервер не подтвердил завершение сессии.");
+    }
   } finally {
     busy = false;
   }
@@ -399,12 +405,14 @@ setInterval(() => {
   if (!document.hidden && !guestMode) refresh();
 }, 12_000);
 
-async function restoreGuest() {
+async function restoreStartup() {
   try {
     if (await invoke("guest_active")) {
       showLibrary("Без аккаунта", await invoke("enter_guest", { confirmed: false }), true);
     } else {
-      showSignin();
+      const restored = await invoke("restore_session");
+      if (restored) showLibrary(restored.login, restored.library);
+      else showSignin();
     }
   } catch (error) {
     showSignin(errors[error] ?? errors.unexpected);
@@ -413,4 +421,4 @@ async function restoreGuest() {
   }
 }
 
-restoreGuest();
+restoreStartup();
