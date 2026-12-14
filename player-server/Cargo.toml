@@ -14,9 +14,9 @@ player-library = { path = "../player-library", features = ["sqlite"] }
 rpassword = "7.4"
 rusqlite = { version = "0.44.0", features = ["bundled"] }
 serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
 sha2 = "0.11.3"
 tokio = { version = "1.54.2", features = ["macros", "net", "rt-multi-thread", "signal", "sync"] }
 
 [dev-dependencies]
-serde_json = "1.0.157"
 tower = { version = "0.5.3", features = ["util"] }

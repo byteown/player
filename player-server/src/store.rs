@@ -17,6 +17,7 @@ pub enum Updated {
     Applied(i64),
     Conflict(i64),
     Unauthorized,
+    KeyReused,
 }
 
 impl Store {
@@ -30,6 +31,7 @@ impl Store {
             &[
                 include_str!("schema/001_original.sql"),
                 include_str!("schema/002_library.sql"),
+                include_str!("schema/003_receipts.sql"),
             ],
         )?;
 
@@ -148,13 +150,31 @@ impl Store {
         }))
     }
 
-    pub fn update(&mut self, digest: &[u8], update: Update) -> Result<Updated> {
+    pub fn update(
+        &mut self,
+        digest: &[u8],
+        update: Update,
+        receipt: Option<(&str, &[u8])>,
+    ) -> Result<Updated> {
         let transaction = self
             .0
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let Some((account_id, revision)) = session_account(&transaction, digest)? else {
             return Ok(Updated::Unauthorized);
         };
+        if let Some((key, hash)) = receipt {
+            let stored: Option<(Vec<u8>, i64)> = transaction.query_row(
+                "SELECT payload_hash, revision FROM library_receipts WHERE account_id = ?1 AND key = ?2",
+                params![account_id, key], |row| Ok((row.get(0)?, row.get(1)?)),
+            ).optional()?;
+            if let Some((stored_hash, applied_revision)) = stored {
+                return Ok(if stored_hash == hash {
+                    Updated::Applied(applied_revision)
+                } else {
+                    Updated::KeyReused
+                });
+            }
+        }
         if revision != update.base_revision {
             return Ok(Updated::Conflict(revision));
         }
@@ -199,6 +219,12 @@ impl Store {
                 "UPDATE accounts SET revision = revision + 1 WHERE id = ?1 RETURNING revision",
                 [account_id],
                 |row| row.get(0),
+            )?;
+        }
+        if let Some((key, hash)) = receipt {
+            transaction.execute(
+                "INSERT INTO library_receipts (account_id, key, payload_hash, revision) VALUES (?1, ?2, ?3, ?4)",
+                params![account_id, key, hash, applied_revision],
             )?;
         }
         transaction.commit()?;

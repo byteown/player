@@ -21,6 +21,7 @@ use axum::{
     routing::{get, post},
 };
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use tokio::{
     net::TcpListener,
     sync::{OwnedSemaphorePermit, Semaphore},
@@ -123,6 +124,10 @@ fn routes(app: Arc<App>) -> Router {
         )
         .route("/v1/likes", get(snapshot))
         .route("/v2/likes", get(music_library))
+        .route(
+            "/v2/likes/changes",
+            post(update_likes).layer(DefaultBodyLimit::max(2 * 1024 * 1024)),
+        )
         .route(
             "/v1/likes/changes",
             post(update_likes).layer(DefaultBodyLimit::max(2 * 1024 * 1024)),
@@ -236,8 +241,32 @@ async fn update_likes(
         return Err((StatusCode::BAD_REQUEST, "Invalid library change batch"));
     }
 
+    let receipt = headers
+        .get("idempotency-key")
+        .map(|key| {
+            let value = key
+                .to_str()
+                .ok()
+                .filter(|s| {
+                    s.len() == 32
+                        && s.bytes()
+                            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+                })
+                .ok_or((StatusCode::BAD_REQUEST, "Invalid idempotency key"))?;
+            let encoded = serde_json::to_vec(&update).map_err(internal_error)?;
+            Ok((value.to_owned(), Sha256::digest(encoded)))
+        })
+        .transpose()?;
     match app
-        .database(move |store| store.update(&digest, update))
+        .database(move |store| {
+            store.update(
+                &digest,
+                update,
+                receipt
+                    .as_ref()
+                    .map(|(key, hash)| (key.as_str(), &hash[..])),
+            )
+        })
         .await?
     {
         Updated::Applied(revision) => Ok(Json(Revision { revision }).into_response()),
@@ -245,6 +274,10 @@ async fn update_likes(
             Ok((StatusCode::CONFLICT, Json(Revision { revision })).into_response())
         }
         Updated::Unauthorized => Err(UNAUTHORIZED),
+        Updated::KeyReused => Err((
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "Idempotency key already used",
+        )),
     }
 }
 

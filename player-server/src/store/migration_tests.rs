@@ -31,7 +31,7 @@ fn legacy_sessions_and_likes_survive_migration_and_reopen() {
                 .0
                 .pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
                 .unwrap(),
-            2
+            3
         );
         let legacy = store.snapshot(&digest).unwrap().unwrap();
         assert_eq!(legacy.revision, 8);
@@ -87,7 +87,8 @@ fn removing_and_restoring_own_like_preserves_imported_metadata() {
                 Update {
                     base_revision: 0,
                     changes: vec![remove.clone()]
-                }
+                },
+                None,
             )
             .unwrap(),
         Updated::Applied(1)
@@ -99,7 +100,8 @@ fn removing_and_restoring_own_like_preserves_imported_metadata() {
                 Update {
                     base_revision: 1,
                     changes: vec![remove]
-                }
+                },
+                None,
             )
             .unwrap(),
         Updated::Applied(1)
@@ -124,7 +126,8 @@ fn removing_and_restoring_own_like_preserves_imported_metadata() {
                 Update {
                     base_revision: 1,
                     changes: vec![like]
-                }
+                },
+                None,
             )
             .unwrap(),
         Updated::Applied(2)

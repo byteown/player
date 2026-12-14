@@ -243,7 +243,21 @@ async fn request(
     token: Option<&str>,
     body: Option<Value>,
 ) -> (StatusCode, Value) {
+    send(app, method, path, token, body, None).await
+}
+
+async fn send(
+    app: &Router,
+    method: Method,
+    path: &str,
+    token: Option<&str>,
+    body: Option<Value>,
+    key: Option<&str>,
+) -> (StatusCode, Value) {
     let mut request = Request::builder().method(method).uri(path);
+    if let Some(key) = key {
+        request = request.header("idempotency-key", key);
+    }
     if let Some(token) = token {
         request = request.header(header::AUTHORIZATION, format!("Bearer {token}"));
     }
@@ -265,6 +279,103 @@ async fn request(
 }
 
 pub(crate) struct TestDatabase(pub(crate) PathBuf);
+
+#[tokio::test]
+async fn replays_committed_changes_after_lost_reply_and_reopen() {
+    let file = TestDatabase(env::temp_dir().join(format!(
+        "player-receipt-{}.sqlite3",
+        auth::new_token().unwrap()
+    )));
+    let mut store = Store::open(&file.0).unwrap();
+    let desktop = "a".repeat(64);
+    let other = "b".repeat(64);
+    for (id, login, token) in [(1, "listener", &desktop), (2, "other", &other)] {
+        store.create_account(login, "test-hash").unwrap();
+        store
+            .create_session(id, &auth::token_digest(token).unwrap())
+            .unwrap();
+    }
+    drop(store);
+    let app = file.router();
+    let key = "1234567890abcdef".repeat(2);
+    let like = json!({"base_revision":0,"changes":[liked("spotify","track1")]});
+    let unlike = json!([{"op":"unlike","service":"spotify","track_id":"track1"}]);
+    let apply = |body: Value| async {
+        send(
+            &app,
+            Method::POST,
+            "/v2/likes/changes",
+            Some(&desktop),
+            Some(body),
+            Some(&key),
+        )
+        .await
+    };
+    assert_eq!(
+        apply(like.clone()).await,
+        (StatusCode::OK, json!({"revision":1}))
+    );
+    assert_eq!(changes(&app, &desktop, 1, unlike).await.0, StatusCode::OK);
+    drop(app);
+    let app = file.router();
+    assert_eq!(
+        send(
+            &app,
+            Method::POST,
+            "/v2/likes/changes",
+            Some(&desktop),
+            Some(like.clone()),
+            Some(&key)
+        )
+        .await,
+        (StatusCode::OK, json!({"revision":1}))
+    );
+    assert_eq!(
+        library(&app, &desktop).await,
+        json!({"revision":2,"tracks":[]})
+    );
+    let different = json!({"base_revision":2,"changes":[liked("spotify","different")]});
+    assert_eq!(
+        send(
+            &app,
+            Method::POST,
+            "/v2/likes/changes",
+            Some(&desktop),
+            Some(different),
+            Some(&key)
+        )
+        .await
+        .0,
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+    assert_eq!(
+        send(
+            &app,
+            Method::POST,
+            "/v2/likes/changes",
+            Some(&other),
+            Some(like.clone()),
+            Some("invalid")
+        )
+        .await
+        .0,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        send(
+            &app,
+            Method::POST,
+            "/v2/likes/changes",
+            Some(&other),
+            Some(like),
+            Some(&key)
+        )
+        .await
+        .0,
+        StatusCode::OK
+    );
+    assert_eq!(library(&app, &other).await["revision"], 1);
+}
 
 impl TestDatabase {
     fn router(&self) -> Router {
