@@ -96,6 +96,10 @@ mod tests {
                 "https://youtu.be/oCRQj_zyPjk?t=42",
                 "https://www.youtube.com/watch?v=oCRQj_zyPjk",
             ),
+            (
+                "https://music.youtube.com/watch?v=oCRQj_zyPjk&list=RDAMVM",
+                "https://www.youtube.com/watch?v=oCRQj_zyPjk",
+            ),
         ] {
             let track = from_link(link, " Title ", " Artist ").unwrap();
             assert_eq!(track.title, "Title");

@@ -65,7 +65,7 @@ struct SavedPage {
 
 #[derive(Deserialize)]
 struct SavedItem {
-    track: SpotifyTrack,
+    track: Option<SpotifyTrack>,
 }
 
 #[derive(Deserialize)]
@@ -234,7 +234,7 @@ impl SavedPage {
         let tracks: Vec<_> = self
             .items
             .into_iter()
-            .map(|item| item.track.into_track())
+            .map(|item| item.track.map_or(Ok(None), SpotifyTrack::into_track))
             .collect::<Result<_, _>>()?;
         Ok(LikePage {
             tracks: tracks.into_iter().flatten().collect(),

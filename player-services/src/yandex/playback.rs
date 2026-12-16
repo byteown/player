@@ -89,9 +89,7 @@ impl Playback for Yandex {
             .get("content-type")
             .and_then(|h| h.to_str().ok())
             .unwrap_or_default();
-        if !(content_type.starts_with("audio/")
-            || content_type.starts_with("application/octet-stream"))
-        {
+        if !valid_audio_content_type(content_type) {
             return Err(Error::InvalidResponse);
         }
         let reader = response.into_body().into_reader();
@@ -116,6 +114,12 @@ impl Playback for Yandex {
             pending: None,
         }))
     }
+}
+
+fn valid_audio_content_type(raw: &str) -> bool {
+    let normalized = raw.trim().to_ascii_lowercase();
+    let media_type = normalized.split(';').next().unwrap_or_default().trim();
+    media_type.starts_with("audio/") || media_type == "application/octet-stream"
 }
 
 fn retrieve(agent: &ureq::Agent, mut url: Url) -> Result<ureq::http::Response<ureq::Body>, Error> {
@@ -319,6 +323,13 @@ mod tests {
         let url = direct_link(xml).unwrap();
         assert_eq!(url.host_str(), Some("music.yandex.net"));
         assert!(url.path().ends_with("/123/song.mp3"));
+        for good in [
+            "https://s123.storage.yandex.net/track.mp3",
+            "https://s1.storage.mds.yandex.net/track.mp3",
+            "https://strm.yandex.net/track.mp3",
+        ] {
+            assert!(allowed_url(good).is_ok(), "{good}");
+        }
         for bad in [
             "http://music.yandex.net/a",
             "https://music.yandex.net.evil.example/a",
@@ -328,5 +339,19 @@ mod tests {
             assert!(matches!(allowed_url(bad), Err(Error::InvalidResponse)));
         }
         assert!(direct_link(&xml.replace("music.yandex.net", "127.0.0.1")).is_err());
+        for bad_path in [
+            "/encraw/track.mp3",
+            "/../track.mp3",
+            "/song.mp3?x=1",
+            "/song.mp3#frag",
+        ] {
+            assert!(
+                direct_link(&xml.replace("/song.mp3", bad_path)).is_err(),
+                "{bad_path}"
+            );
+        }
+        assert!(valid_audio_content_type("Audio/MPEG; charset=binary"));
+        assert!(valid_audio_content_type(" application/octet-stream "));
+        assert!(!valid_audio_content_type("text/html; charset=utf-8"));
     }
 }

@@ -30,3 +30,6 @@ thiserror = "2.0.21"
 tokio = { version = "1.54.2", features = ["rt-multi-thread", "time"], optional = true }
 ureq = { version = "3.6.0", features = ["json"], optional = true }
 url = "2.5.9"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+cpal = { version = "0.18.2", features = ["pulseaudio"], optional = true }

@@ -288,34 +288,44 @@ impl AudioSink {
 
     fn open(&mut self) -> SinkResult<()> {
         self.stop()?;
-        let device = cpal::default_host()
+        let host = cpal::default_host();
+        let device = host
             .default_output_device()
             .ok_or_else(|| SinkError::NotConnected("No output device".into()))?;
+        let output_channels = device
+            .default_output_config()
+            .ok()
+            .map(|config| config.channels())
+            .filter(|&channels| channels == 1)
+            .unwrap_or(2);
+        #[cfg(target_os = "linux")]
+        let buffer_size = if host.id() == cpal::HostId::PulseAudio {
+            cpal::BufferSize::Fixed(1024)
+        } else {
+            cpal::BufferSize::Default
+        };
+        #[cfg(not(target_os = "linux"))]
+        let buffer_size = cpal::BufferSize::Default;
         let (producer, mut consumer) = RingBuffer::<f32>::new(SAMPLES);
         let state = self.shared.clone();
         let failure = self.shared.clone();
         let stream = device
             .build_output_stream(
                 cpal::StreamConfig {
-                    channels: 2,
+                    channels: output_channels,
                     sample_rate: RATE,
-                    buffer_size: cpal::BufferSize::Default,
+                    buffer_size,
                 },
                 move |out: &mut [f32], _: &cpal::OutputCallbackInfo| {
-                    if state.aborted.load(Ordering::Acquire) {
-                        out.fill(0.0);
-                        return;
+                    let consumed = fill_output_buffer(
+                        out,
+                        output_channels,
+                        &mut consumer,
+                        state.aborted.load(Ordering::Acquire),
+                    );
+                    if consumed > 0 {
+                        state.samples.fetch_sub(consumed, Ordering::Release);
                     }
-                    let mut consumed = 0;
-                    for sample in out {
-                        *sample = consumer
-                            .pop()
-                            .inspect(|_| {
-                                consumed += 1;
-                            })
-                            .unwrap_or(0.0);
-                    }
-                    state.samples.fetch_sub(consumed, Ordering::Release);
                 },
                 move |_: cpal::Error| {
                     failure.failed.store(true, Ordering::Release);
@@ -330,6 +340,41 @@ impl AudioSink {
         self.producer = Some(producer);
         Ok(())
     }
+}
+
+fn fill_output_buffer(
+    out: &mut [f32],
+    output_channels: u16,
+    consumer: &mut rtrb::Consumer<f32>,
+    aborted: bool,
+) -> usize {
+    if aborted {
+        out.fill(0.0);
+        return 0;
+    }
+    let mut consumed = 0;
+    if output_channels == 1 {
+        for sample in out {
+            if consumer.slots() >= 2 {
+                let left = consumer.pop().unwrap_or(0.0);
+                let right = consumer.pop().unwrap_or(0.0);
+                consumed += 2;
+                *sample = left * 0.5 + right * 0.5;
+            } else {
+                *sample = 0.0;
+            }
+        }
+    } else {
+        for sample in out {
+            *sample = consumer
+                .pop()
+                .inspect(|_| {
+                    consumed += 1;
+                })
+                .unwrap_or(0.0);
+        }
+    }
+    consumed
 }
 
 impl Sink for AudioSink {
@@ -377,5 +422,31 @@ impl Sink for AudioSink {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn maps_stereo_and_mono_buffers_and_aborts_cleanly() {
+        let (mut producer, mut consumer) = RingBuffer::<f32>::new(8);
+        for sample in [0.75_f32, 0.25, 0.25, -0.25] {
+            producer.push(sample).unwrap();
+        }
+        let mut mono = [0.0_f32; 3];
+        assert_eq!(fill_output_buffer(&mut mono, 1, &mut consumer, false), 4);
+        assert_eq!(mono, [0.5, 0.0, 0.0]);
+
+        for sample in [0.1_f32, -0.2] {
+            producer.push(sample).unwrap();
+        }
+        let mut stereo = [0.0_f32; 2];
+        assert_eq!(fill_output_buffer(&mut stereo, 2, &mut consumer, true), 0);
+        assert_eq!(stereo, [0.0, 0.0]);
+        assert_eq!(fill_output_buffer(&mut stereo, 2, &mut consumer, false), 2);
+        assert_eq!(stereo, [0.1, -0.2]);
+        assert_eq!(milliseconds(Duration::from_millis(1234)), 1234);
     }
 }

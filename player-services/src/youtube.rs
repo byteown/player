@@ -260,7 +260,7 @@ impl Videos {
                 },
                 metadata: Metadata {
                     title: snippet.title,
-                    artists: vec![snippet.channel_title],
+                    artists: vec![normalize_channel_artist(&snippet.channel_title)],
                     duration_ms: duration_ms(&video.details.duration)
                         .filter(|ms| *ms <= 604_800_000),
                     ..Default::default()
@@ -415,6 +415,24 @@ impl Catalog for YouTube {
     }
 }
 
+fn normalize_channel_artist(raw: &str) -> String {
+    let trimmed = raw.trim();
+    for suffix in [" - topic", " — тема", " - тема"] {
+        let suffix_len = suffix.len();
+        if trimmed.len() > suffix_len
+            && let Some(idx) = trimmed.len().checked_sub(suffix_len)
+            && trimmed.is_char_boundary(idx)
+            && trimmed[idx..].to_lowercase() == suffix
+        {
+            let head = trimmed[..idx].trim();
+            if !head.is_empty() {
+                return head.to_owned();
+            }
+        }
+    }
+    raw.to_owned()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -537,6 +555,19 @@ mod tests {
         assert_eq!(
             client.finish_connect(std::time::Duration::ZERO),
             Err(Error::AuthorizationRequired)
+        );
+    }
+
+    #[test]
+    fn normalizes_youtube_music_topic_channels() {
+        assert_eq!(normalize_channel_artist("Daft Punk - Topic"), "Daft Punk");
+        assert_eq!(normalize_channel_artist("Artist - topic"), "Artist");
+        assert_eq!(normalize_channel_artist("Кино — тема"), "Кино");
+        assert_eq!(normalize_channel_artist("Кино - Тема"), "Кино");
+        assert_eq!(normalize_channel_artist("- Topic"), "- Topic");
+        assert_eq!(
+            normalize_channel_artist("Regular Channel"),
+            "Regular Channel"
         );
     }
 }
