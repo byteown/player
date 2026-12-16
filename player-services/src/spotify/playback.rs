@@ -1,6 +1,6 @@
 use std::{
     sync::{
-        Arc,
+        Arc, Once,
         atomic::{AtomicBool, AtomicUsize, Ordering},
     },
     thread,
@@ -8,7 +8,9 @@ use std::{
 };
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
-use librespot_core::{Session, SessionConfig, SpotifyUri, authentication::Credentials};
+use librespot_core::{
+    Session, SessionConfig, SpotifyUri, authentication::Credentials, error::ErrorKind,
+};
 use librespot_playback::{
     audio_backend::{Sink, SinkError, SinkResult},
     config::{PlayerConfig, VolumeCtrl},
@@ -26,30 +28,56 @@ use crate::{Error, Playback, PlaybackCapabilities, PlaybackSession, PlayerEvent,
 
 const RATE: u32 = 44_100;
 const SAMPLES: usize = RATE as usize / 5 * 2;
+static TLS_INIT: Once = Once::new();
+
+pub(crate) fn ensure_crypto_provider() {
+    TLS_INIT.call_once(|| {
+        #[allow(deprecated)]
+        let _ = rustls::crypto::ring::default_provider().install_default();
+    });
+}
 
 pub(super) fn resolve_username(client_id: &str, access: &str) -> Result<String, Error> {
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .map_err(|_| Error::Unavailable)?;
-    let config = SessionConfig {
-        client_id: client_id.to_owned(),
-        autoplay: Some(false),
-        ..Default::default()
-    };
-    runtime.block_on(async {
-        let session = Session::new(config, None);
-        let connected = tokio::time::timeout(
-            Duration::from_secs(10),
-            session.connect(Credentials::with_access_token(access.to_owned()), false),
-        )
-        .await
-        .map_err(|_| Error::Unavailable)?;
-        connected.map_err(|_| Error::AuthorizationRequired)?;
-        let username = session.username();
-        session.shutdown();
-        Ok(username)
-    })
+    ensure_crypto_provider();
+    let client_id = client_id.to_owned();
+    let access = access.to_owned();
+    thread::Builder::new()
+        .name("spotify-profile".into())
+        .spawn(move || {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .map_err(|_| Error::Unavailable)?;
+            let config = SessionConfig {
+                client_id,
+                autoplay: Some(false),
+                ..Default::default()
+            };
+            runtime.block_on(async {
+                let session = Session::new(config, None);
+                let connected = tokio::time::timeout(
+                    Duration::from_secs(10),
+                    session.connect(Credentials::with_access_token(access), false),
+                )
+                .await
+                .map_err(|_| Error::Unavailable)?;
+                if let Err(err) = connected {
+                    session.shutdown();
+                    return Err(match err.kind {
+                        ErrorKind::Unauthenticated | ErrorKind::PermissionDenied => {
+                            Error::AuthorizationRequired
+                        }
+                        _ => Error::Unavailable,
+                    });
+                }
+                let username = session.username();
+                session.shutdown();
+                Ok(username)
+            })
+        })
+        .map_err(|_| Error::Unavailable)?
+        .join()
+        .map_err(|_| Error::Unavailable)?
 }
 
 impl Playback for Spotify {
@@ -76,6 +104,7 @@ impl Playback for Spotify {
         else {
             return Err(Error::TrackUnavailable);
         };
+        ensure_crypto_provider();
         if !valid_id(track_id) {
             return Err(Error::TrackUnavailable);
         }
@@ -473,5 +502,19 @@ mod tests {
         assert_eq!(fill_output_buffer(&mut stereo, 2, &mut consumer, false), 2);
         assert_eq!(stereo, [0.1, -0.2]);
         assert_eq!(milliseconds(Duration::from_millis(1234)), 1234);
+    }
+
+    #[test]
+    fn crypto_provider_allows_creating_librespot_session() {
+        ensure_crypto_provider();
+        assert!(rustls::crypto::CryptoProvider::get_default().is_some());
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let session = Session::new(SessionConfig::default(), None);
+            session.shutdown();
+        });
     }
 }

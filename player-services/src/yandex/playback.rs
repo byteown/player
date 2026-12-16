@@ -1,4 +1,10 @@
 use std::{
+    io::Read,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicU32, Ordering},
+        mpsc::{self, Receiver, RecvTimeoutError, TryRecvError},
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -9,11 +15,12 @@ use player_library::{Service, SourceId};
 use serde::Deserialize;
 use url::Url;
 
-use super::{Catalog, Id, Yandex};
+use super::{API, CLIENT_HEADER, Id, ResultBody, Yandex, decode};
 use crate::{Error, Playback, PlaybackCapabilities, PlaybackSession, PlayerEvent, PlayerState};
 
 const MAX_XML: u64 = 32 * 1024;
-const MAX_AUDIO: u64 = 64 * 1024 * 1024;
+const MAX_AUDIO: usize = 64 * 1024 * 1024;
+const MAX_CANDIDATES: usize = 4;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -46,6 +53,7 @@ impl Playback for Yandex {
             ..Default::default()
         }
     }
+
     fn start(
         &mut self,
         source: &SourceId,
@@ -58,101 +66,269 @@ impl Playback for Yandex {
         else {
             return Err(Error::TrackUnavailable);
         };
-        let id = Id::String(track_id.clone()).into_id()?;
-        let duration_hint = self
-            .track(source)
-            .ok()
-            .and_then(|track| track.metadata.duration_ms)
-            .map(Duration::from_millis);
-        let choices: Vec<DownloadInfo> = self.get(&format!("tracks/{id}/download-info"), &[])?;
-        let choice = choices
-            .iter()
-            .filter(|info| !info.preview && info.codec.eq_ignore_ascii_case("mp3"))
-            .max_by_key(|info| info.bitrate_in_kbps)
-            .or_else(|| {
-                choices
-                    .iter()
-                    .filter(|info| {
-                        !info.preview
-                            && (info.codec.eq_ignore_ascii_case("aac")
-                                || info.codec.eq_ignore_ascii_case("mp4"))
-                    })
-                    .max_by_key(|info| info.bitrate_in_kbps)
-            })
-            .ok_or(Error::TrackUnavailable)?;
-        let ext = if choice.codec.eq_ignore_ascii_case("mp3") {
-            "mp3"
-        } else if choice.codec.eq_ignore_ascii_case("mp4") {
-            "mp4"
-        } else {
-            "aac"
-        };
-        let agent = ureq::Agent::config_builder()
-            .max_redirects(0)
-            .timeout_connect(Some(Duration::from_secs(5)))
-            .timeout_recv_response(Some(Duration::from_secs(10)))
-            .timeout_global(Some(Duration::from_secs(30)))
-            .http_status_as_error(false)
-            .build()
-            .into();
-        let metadata_url = allowed_url(&choice.download_info_url)?;
-        let exact = if choice.direct {
-            metadata_url
-        } else {
-            let xml = retrieve(&agent, metadata_url)?
-                .into_body()
-                .with_config()
-                .limit(MAX_XML)
-                .read_to_string()
-                .map_err(|_| Error::InvalidResponse)?;
-            direct_link(&xml, &choice.codec)?
-        };
-        let response = retrieve(&agent, exact)?;
-        let content_type = response
-            .headers()
-            .get("content-type")
-            .and_then(|h| h.to_str().ok())
-            .unwrap_or_default();
-        if !valid_audio_content_type(content_type) {
-            return Err(Error::InvalidResponse);
+        let access_token = self.access_token()?;
+        start_with_token(access_token, track_id.clone(), position)
+    }
+}
+
+pub fn start_with_token(
+    access_token: String,
+    track_id: String,
+    position: Duration,
+) -> Result<Box<dyn PlaybackSession>, Error> {
+    let id = Id::String(track_id).into_id()?;
+    let aborted = Arc::new(AtomicBool::new(false));
+    let volume = Arc::new(AtomicU32::new(1.0_f32.to_bits()));
+    let paused = Arc::new(AtomicBool::new(false));
+    let (sender, receiver) = mpsc::channel();
+
+    let loader_aborted = Arc::clone(&aborted);
+    let loader_volume = Arc::clone(&volume);
+    let loader_paused = Arc::clone(&paused);
+    thread::Builder::new()
+        .name("yandex-load".into())
+        .spawn(move || {
+            let result = load_track(
+                &access_token,
+                &id,
+                position,
+                &loader_aborted,
+                &loader_volume,
+                &loader_paused,
+            );
+            if !loader_aborted.load(Ordering::Acquire) {
+                let _ = sender.send(result);
+            }
+        })
+        .map_err(|_| Error::Unavailable)?;
+
+    Ok(Box::new(YandexSession {
+        aborted,
+        volume,
+        paused,
+        ready: Some(receiver),
+        player: None,
+        duration: None,
+        last_position: position,
+        last_activity: Instant::now(),
+        state: None,
+        pending: None,
+    }))
+}
+
+fn load_track(
+    access_token: &str,
+    id: &str,
+    position: Duration,
+    aborted: &AtomicBool,
+    volume: &AtomicU32,
+    paused: &AtomicBool,
+) -> Result<(Player, Option<Duration>), Error> {
+    if aborted.load(Ordering::Acquire) {
+        return Err(Error::Cancelled);
+    }
+    let api_agent: ureq::Agent = ureq::Agent::config_builder()
+        .max_redirects(0)
+        .timeout_connect(Some(Duration::from_secs(5)))
+        .timeout_recv_response(Some(Duration::from_secs(10)))
+        .timeout_global(Some(Duration::from_secs(15)))
+        .http_status_as_error(false)
+        .build()
+        .into();
+
+    let choices = fetch_download_info(&api_agent, access_token, id, aborted)?;
+    let candidates = ordered_candidates(&choices);
+    if candidates.is_empty() {
+        return Err(Error::TrackUnavailable);
+    }
+
+    let cdn_agent: ureq::Agent = ureq::Agent::config_builder()
+        .max_redirects(0)
+        .timeout_connect(Some(Duration::from_secs(5)))
+        .timeout_recv_response(Some(Duration::from_secs(12)))
+        .timeout_per_read(Some(Duration::from_secs(12)))
+        .http_status_as_error(false)
+        .build()
+        .into();
+
+    let mut last_error = Error::TrackUnavailable;
+    for choice in candidates.into_iter().take(MAX_CANDIDATES) {
+        if aborted.load(Ordering::Acquire) {
+            return Err(Error::Cancelled);
         }
-        let bytes = response
+        match try_candidate(
+            &api_agent, &cdn_agent, choice, position, aborted, volume, paused,
+        ) {
+            Ok(ready) => return Ok(ready),
+            Err(Error::Cancelled) => return Err(Error::Cancelled),
+            Err(error) => last_error = error,
+        }
+    }
+    Err(last_error)
+}
+
+fn fetch_download_info(
+    agent: &ureq::Agent,
+    access_token: &str,
+    id: &str,
+    aborted: &AtomicBool,
+) -> Result<Vec<DownloadInfo>, Error> {
+    let url = format!("{API}/tracks/{id}/download-info");
+    for attempt in 0..2 {
+        if aborted.load(Ordering::Acquire) {
+            return Err(Error::Cancelled);
+        }
+        let result = agent
+            .get(&url)
+            .header("Authorization", format!("OAuth {access_token}"))
+            .header("X-Yandex-Music-Client", CLIENT_HEADER)
+            .call()
+            .map_err(|_| Error::Unavailable)
+            .and_then(decode::<ResultBody<Vec<DownloadInfo>>>);
+        match result {
+            Ok(body) => return Ok(body.result),
+            Err(Error::Unavailable) if attempt == 0 => continue,
+            Err(error) => return Err(error),
+        }
+    }
+    Err(Error::Unavailable)
+}
+
+fn ordered_candidates(choices: &[DownloadInfo]) -> Vec<&DownloadInfo> {
+    let mut mp3: Vec<&DownloadInfo> = choices
+        .iter()
+        .filter(|info| !info.preview && info.codec.eq_ignore_ascii_case("mp3"))
+        .collect();
+    mp3.sort_by_key(|a| std::cmp::Reverse(a.bitrate_in_kbps));
+
+    let mut fallback: Vec<&DownloadInfo> = choices
+        .iter()
+        .filter(|info| {
+            !info.preview
+                && !info.codec.eq_ignore_ascii_case("mp3")
+                && is_supported_codec(&info.codec)
+        })
+        .collect();
+    fallback.sort_by_key(|a| std::cmp::Reverse(a.bitrate_in_kbps));
+
+    mp3.extend(fallback);
+    mp3
+}
+
+fn is_supported_codec(codec: &str) -> bool {
+    let lower = codec.to_ascii_lowercase();
+    lower == "mp3" || lower == "mp4" || lower.contains("aac")
+}
+
+fn codec_ext(codec: &str) -> &'static str {
+    let lower = codec.to_ascii_lowercase();
+    if lower == "mp3" {
+        "mp3"
+    } else if lower.contains("mp4") {
+        "mp4"
+    } else {
+        "aac"
+    }
+}
+
+fn try_candidate(
+    api_agent: &ureq::Agent,
+    cdn_agent: &ureq::Agent,
+    choice: &DownloadInfo,
+    position: Duration,
+    aborted: &AtomicBool,
+    volume: &AtomicU32,
+    paused: &AtomicBool,
+) -> Result<(Player, Option<Duration>), Error> {
+    let metadata_url = allowed_url(&choice.download_info_url)?;
+    let exact = if choice.direct {
+        metadata_url
+    } else {
+        let xml = retrieve(api_agent, metadata_url, aborted)?
             .into_body()
             .with_config()
-            .limit(MAX_AUDIO)
-            .read_to_vec()
-            .map_err(|_| Error::Unavailable)?;
-        let detected_ext = if bytes.get(4..8) == Some(b"ftyp") {
-            "mp4"
-        } else {
-            ext
-        };
-        let decoder = PartDecoder::from_bytes(bytes, Some(detected_ext))
+            .limit(MAX_XML)
+            .read_to_string()
             .map_err(|_| Error::InvalidResponse)?;
-        let duration = duration_hint.or(decoder.duration());
-        let player = Player::from_decoder(decoder).map_err(|_| Error::PlaybackDevice)?;
-        if !position.is_zero() && duration.is_none_or(|total| position < total) {
-            player.seek(position);
-        }
-        Ok(Box::new(YandexSession {
-            player: Some(player),
-            duration,
-            last_position: position,
-            last_activity: Instant::now(),
-            state: None,
-            pending: None,
-        }))
+        direct_link(&xml, &choice.codec)?
+    };
+    if aborted.load(Ordering::Acquire) {
+        return Err(Error::Cancelled);
     }
+    let response = retrieve(cdn_agent, exact, aborted)?;
+    let content_type = response
+        .headers()
+        .get("content-type")
+        .and_then(|h| h.to_str().ok())
+        .unwrap_or_default();
+    if !valid_audio_content_type(content_type) {
+        return Err(Error::InvalidResponse);
+    }
+    let bytes = read_audio_bytes(response.into_body().into_reader(), aborted)?;
+    let detected_ext = if bytes.get(4..8) == Some(b"ftyp") {
+        "mp4"
+    } else {
+        codec_ext(&choice.codec)
+    };
+    let decoder =
+        PartDecoder::from_bytes(bytes, Some(detected_ext)).map_err(|_| Error::InvalidResponse)?;
+    if aborted.load(Ordering::Acquire) {
+        return Err(Error::Cancelled);
+    }
+    let duration = decoder.duration();
+    let initial_volume = f32::from_bits(volume.load(Ordering::Acquire));
+    let player = Player::from_decoder_with_volume(decoder, initial_volume)
+        .map_err(|_| Error::PlaybackDevice)?;
+    if paused.load(Ordering::Acquire) && !player.is_paused() {
+        player.toggle_pause();
+    }
+    if !position.is_zero() && duration.is_none_or(|total| position < total) {
+        player.seek(position);
+    }
+    Ok((player, duration))
+}
+
+fn read_audio_bytes(mut reader: impl Read, aborted: &AtomicBool) -> Result<Vec<u8>, Error> {
+    let mut bytes = Vec::new();
+    let mut chunk = [0_u8; 32 * 1024];
+    loop {
+        if aborted.load(Ordering::Acquire) {
+            return Err(Error::Cancelled);
+        }
+        let read = reader.read(&mut chunk).map_err(|_| Error::Unavailable)?;
+        if read == 0 {
+            break;
+        }
+        if bytes.len() + read > MAX_AUDIO {
+            return Err(Error::LimitReached);
+        }
+        bytes.extend_from_slice(&chunk[..read]);
+    }
+    if bytes.is_empty() {
+        return Err(Error::InvalidResponse);
+    }
+    Ok(bytes)
 }
 
 fn valid_audio_content_type(raw: &str) -> bool {
     let normalized = raw.trim().to_ascii_lowercase();
     let media_type = normalized.split(';').next().unwrap_or_default().trim();
-    media_type.starts_with("audio/") || media_type == "application/octet-stream"
+    media_type.is_empty()
+        || media_type.starts_with("audio/")
+        || media_type == "application/octet-stream"
+        || media_type == "binary/octet-stream"
+        || media_type == "video/mp4"
 }
 
-fn retrieve(agent: &ureq::Agent, mut url: Url) -> Result<ureq::http::Response<ureq::Body>, Error> {
+fn retrieve(
+    agent: &ureq::Agent,
+    mut url: Url,
+    aborted: &AtomicBool,
+) -> Result<ureq::http::Response<ureq::Body>, Error> {
     for _ in 0..4 {
+        if aborted.load(Ordering::Acquire) {
+            return Err(Error::Cancelled);
+        }
         let response = agent
             .get(url.as_str())
             .call()
@@ -180,16 +356,7 @@ fn retrieve(agent: &ureq::Agent, mut url: Url) -> Result<ureq::http::Response<ur
 fn allowed_url(value: &str) -> Result<Url, Error> {
     let url = Url::parse(value).map_err(|_| Error::InvalidResponse)?;
     let allowed = url.host_str().is_some_and(|host| {
-        [
-            "music.yandex.net",
-            "music.yandex.ru",
-            "storage.yandex.net",
-            "storage.mds.yandex.net",
-            "mds.yandex.net",
-            "strm.yandex.net",
-        ]
-        .iter()
-        .any(|base| {
+        ["yandex.net", "yandex.ru"].iter().any(|base| {
             host == *base
                 || host
                     .strip_suffix(base)
@@ -211,20 +378,25 @@ fn allowed_url(value: &str) -> Result<Url, Error> {
 
 fn direct_link(xml: &str, codec: &str) -> Result<Url, Error> {
     let info: Descriptor = quick_xml::de::from_str(xml).map_err(|_| Error::InvalidResponse)?;
+    let host = info.host.trim();
+    let ts = info.ts.trim();
+    let s = info.s.trim();
     let path = info
         .path
+        .trim()
         .strip_prefix('/')
-        .filter(|s| !s.is_empty() && !s.starts_with('/'))
+        .filter(|p| !p.is_empty() && !p.starts_with('/'))
         .ok_or(Error::InvalidResponse)?;
-    if info.host.is_empty()
-        || info
-            .host
-            .contains(|ch: char| !ch.is_ascii_alphanumeric() && ch != '.' && ch != '-')
-        || info.ts.is_empty()
-        || info.ts.len() > 32
-        || !info.ts.bytes().all(|b| b.is_ascii_hexdigit())
-        || info.s.is_empty()
-        || info.s.len() > 128
+    if host.is_empty()
+        || host.contains(|ch: char| !ch.is_ascii_alphanumeric() && ch != '.' && ch != '-')
+        || ts.is_empty()
+        || ts.len() > 64
+        || !ts
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        || s.is_empty()
+        || s.len() > 256
+        || !s.bytes().all(|b| b.is_ascii_graphic())
         || path.contains(['\\', '?', '#'])
         || path
             .split('/')
@@ -238,21 +410,25 @@ fn direct_link(xml: &str, codec: &str) -> Result<Url, Error> {
     let mut digest = Md5::new();
     digest.update(b"XGRlBW9FXlekgbPrRHuSiA");
     digest.update(path.as_bytes());
-    digest.update(info.s.as_bytes());
-    let endpoint = if codec.eq_ignore_ascii_case("aac") {
+    digest.update(s.as_bytes());
+    let endpoint = if codec.to_ascii_lowercase().contains("aac") {
         "get-aac"
     } else {
         "get-mp3"
     };
     allowed_url(&format!(
-        "https://{}/{endpoint}/{:x}/{}/{path}",
-        info.host,
-        digest.finalize(),
-        info.ts
+        "https://{host}/{endpoint}/{:x}/{ts}/{path}",
+        digest.finalize()
     ))
 }
 
+type ReadyResult = Result<(Player, Option<Duration>), Error>;
+
 struct YandexSession {
+    aborted: Arc<AtomicBool>,
+    volume: Arc<AtomicU32>,
+    paused: Arc<AtomicBool>,
+    ready: Option<Receiver<ReadyResult>>,
     player: Option<Player>,
     duration: Option<Duration>,
     last_position: Duration,
@@ -261,16 +437,81 @@ struct YandexSession {
     pending: Option<PlayerEvent>,
 }
 
+impl Drop for YandexSession {
+    fn drop(&mut self) {
+        let _ = self.stop();
+    }
+}
+
 impl PlaybackSession for YandexSession {
     fn stop(&mut self) -> Result<(), Error> {
+        self.aborted.store(true, Ordering::Release);
+        self.ready.take();
         self.player.take();
         Ok(())
     }
+
     fn next_event(&mut self, timeout: Duration) -> Result<Option<PlayerEvent>, Error> {
         if let Some(event) = self.pending.take() {
             return Ok(Some(event));
         }
         let deadline = Instant::now() + timeout.min(Duration::from_secs(1));
+        if self.player.is_none() {
+            let Some(rx) = &self.ready else {
+                return Ok(None);
+            };
+            let outcome = if timeout.is_zero() {
+                match rx.try_recv() {
+                    Ok(res) => Some(res),
+                    Err(TryRecvError::Empty) => None,
+                    Err(TryRecvError::Disconnected) => Some(Err(Error::Unavailable)),
+                }
+            } else {
+                match rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+                    Ok(res) => Some(res),
+                    Err(RecvTimeoutError::Timeout) => None,
+                    Err(RecvTimeoutError::Disconnected) => Some(Err(Error::Unavailable)),
+                }
+            };
+            match outcome {
+                Some(Ok((player, duration))) => {
+                    self.ready = None;
+                    player.set_volume(f32::from_bits(self.volume.load(Ordering::Acquire)));
+                    let want_paused = self.paused.load(Ordering::Acquire);
+                    if player.is_paused() != want_paused {
+                        player.toggle_pause();
+                    }
+                    self.duration = duration;
+                    self.player = Some(player);
+                    self.last_activity = Instant::now();
+                    let initial_state = if want_paused {
+                        PlayerState::Paused
+                    } else {
+                        PlayerState::Playing
+                    };
+                    self.state = Some(initial_state);
+                    self.pending = Some(PlayerEvent::Position {
+                        played: self.last_position,
+                        duration: self.duration,
+                    });
+                    return Ok(Some(PlayerEvent::State(initial_state)));
+                }
+                Some(Err(error)) => {
+                    self.ready = None;
+                    let failed = PlayerState::Failed(error);
+                    self.state = Some(failed);
+                    return Ok(Some(PlayerEvent::State(failed)));
+                }
+                None => {
+                    if self.state != Some(PlayerState::Loading) {
+                        self.state = Some(PlayerState::Loading);
+                        return Ok(Some(PlayerEvent::State(PlayerState::Loading)));
+                    }
+                    return Ok(None);
+                }
+            }
+        }
+
         loop {
             let Some(player) = &self.player else {
                 return Ok(None);
@@ -286,10 +527,6 @@ impl PlaybackSession for YandexSession {
                 Some(PlaybackFailure::Decode) => PlayerState::Failed(Error::Unavailable),
                 None if player.is_finished() => PlayerState::Finished,
                 None if player.is_paused() => PlayerState::Paused,
-                None if position.is_zero() => PlayerState::Loading,
-                None if self.last_activity.elapsed() > Duration::from_millis(300) => {
-                    PlayerState::Buffering
-                }
                 None => PlayerState::Playing,
             };
             let event = moved.then_some(PlayerEvent::Position {
@@ -307,14 +544,18 @@ impl PlaybackSession for YandexSession {
             thread::sleep(Duration::from_millis(20));
         }
     }
+
     fn set_paused(&mut self, paused: bool) -> Result<(), Error> {
-        let player = self.player.as_ref().ok_or(Error::TrackUnavailable)?;
-        if player.is_paused() != paused {
+        self.paused.store(paused, Ordering::Release);
+        if let Some(player) = &self.player
+            && player.is_paused() != paused
+        {
             player.toggle_pause();
             self.last_activity = Instant::now();
         }
         Ok(())
     }
+
     fn seek(&mut self, position: Duration) -> Result<(), Error> {
         self.player
             .as_ref()
@@ -323,14 +564,16 @@ impl PlaybackSession for YandexSession {
         self.last_activity = Instant::now();
         Ok(())
     }
+
     fn volume(&mut self, level: f32) -> Result<(), Error> {
         if !level.is_finite() {
             return Err(Error::InvalidResponse);
         }
-        self.player
-            .as_ref()
-            .ok_or(Error::TrackUnavailable)?
-            .set_volume(level);
+        let clamped = level.clamp(0.0, 1.0);
+        self.volume.store(clamped.to_bits(), Ordering::Release);
+        if let Some(player) = &self.player {
+            player.set_volume(clamped);
+        }
         Ok(())
     }
 }
@@ -338,6 +581,7 @@ impl PlaybackSession for YandexSession {
 #[cfg(test)]
 mod tests {
     use super::*;
+
     #[test]
     fn only_uses_provider_cdn_descriptors() {
         let xml = "<download-info><host>music.yandex.net</host><path>/song.mp3</path><ts>00062ab3f1</ts><s>fixture</s></download-info>";
@@ -346,15 +590,17 @@ mod tests {
         assert!(url.path().starts_with("/get-mp3/"));
         assert!(url.path().ends_with("/00062ab3f1/song.mp3"));
 
-        let aac_url = direct_link(xml, "aac").unwrap();
+        let aac_url = direct_link(xml, "aac-mp4").unwrap();
         assert!(aac_url.path().starts_with("/get-aac/"));
 
         for good in [
             "https://s123.storage.yandex.net/track.mp3",
             "https://s1.storage.mds.yandex.net/track.mp3",
             "https://s1.mds.yandex.net/track.mp3",
+            "https://s2.vla.storage.yandex.net/track.mp3",
             "https://strm.yandex.net/track.mp3",
             "https://music.yandex.ru/get-mp3/track.mp3",
+            "https://cdn.yandex.ru/audio.mp4",
         ] {
             assert!(allowed_url(good).is_ok(), "{good}");
         }
@@ -367,7 +613,7 @@ mod tests {
             assert!(matches!(allowed_url(bad), Err(Error::InvalidResponse)));
         }
         assert!(direct_link(&xml.replace("music.yandex.net", "127.0.0.1"), "mp3").is_err());
-        assert!(direct_link(&xml.replace("00062ab3f1", "not_hex!"), "mp3").is_err());
+        assert!(direct_link(&xml.replace("00062ab3f1", "bad!ts"), "mp3").is_err());
         for bad_path in [
             "/encraw/track.mp3",
             "/../track.mp3",
@@ -379,8 +625,97 @@ mod tests {
                 "{bad_path}"
             );
         }
-        assert!(valid_audio_content_type("Audio/MPEG; charset=binary"));
-        assert!(valid_audio_content_type(" application/octet-stream "));
-        assert!(!valid_audio_content_type("text/html; charset=utf-8"));
+    }
+
+    #[test]
+    fn validates_audio_content_types_and_orders_candidates() {
+        for valid in [
+            "",
+            "audio/mpeg",
+            "audio/mp4; codecs=\"mp4a.40.2\"",
+            "application/octet-stream",
+            "binary/octet-stream",
+            "video/mp4",
+        ] {
+            assert!(valid_audio_content_type(valid), "{valid}");
+        }
+        for invalid in ["text/html", "application/json", "application/xml"] {
+            assert!(!valid_audio_content_type(invalid), "{invalid}");
+        }
+
+        let choices = vec![
+            DownloadInfo {
+                codec: "mp3".into(),
+                bitrate_in_kbps: 128,
+                download_info_url: "https://music.yandex.net/preview".into(),
+                preview: true,
+                direct: false,
+            },
+            DownloadInfo {
+                codec: "aac-mp4".into(),
+                bitrate_in_kbps: 256,
+                download_info_url: "https://music.yandex.net/aac".into(),
+                preview: false,
+                direct: true,
+            },
+            DownloadInfo {
+                codec: "mp3".into(),
+                bitrate_in_kbps: 192,
+                download_info_url: "https://music.yandex.net/mp3-192".into(),
+                preview: false,
+                direct: false,
+            },
+            DownloadInfo {
+                codec: "mp3".into(),
+                bitrate_in_kbps: 320,
+                download_info_url: "https://music.yandex.net/mp3-320".into(),
+                preview: false,
+                direct: false,
+            },
+        ];
+        let ordered = ordered_candidates(&choices);
+        let urls: Vec<&str> = ordered
+            .iter()
+            .map(|c| c.download_info_url.as_str())
+            .collect();
+        assert_eq!(
+            urls,
+            [
+                "https://music.yandex.net/mp3-320",
+                "https://music.yandex.net/mp3-192",
+                "https://music.yandex.net/aac",
+            ]
+        );
+    }
+
+    #[test]
+    fn session_accepts_volume_and_pause_while_loading_and_stops_cleanly() {
+        let (_tx, rx) = mpsc::channel();
+        let aborted = Arc::new(AtomicBool::new(false));
+        let volume = Arc::new(AtomicU32::new(1.0_f32.to_bits()));
+        let paused = Arc::new(AtomicBool::new(false));
+        let mut session = YandexSession {
+            aborted: Arc::clone(&aborted),
+            volume: Arc::clone(&volume),
+            paused: Arc::clone(&paused),
+            ready: Some(rx),
+            player: None,
+            duration: None,
+            last_position: Duration::ZERO,
+            last_activity: Instant::now(),
+            state: None,
+            pending: None,
+        };
+        assert_eq!(
+            session.next_event(Duration::ZERO).unwrap(),
+            Some(PlayerEvent::State(PlayerState::Loading))
+        );
+        assert_eq!(session.next_event(Duration::ZERO).unwrap(), None);
+        session.volume(0.35).unwrap();
+        assert!((f32::from_bits(volume.load(Ordering::Acquire)) - 0.35).abs() < 1e-6);
+        session.set_paused(true).unwrap();
+        assert!(paused.load(Ordering::Acquire));
+        session.stop().unwrap();
+        assert!(aborted.load(Ordering::Acquire));
     }
 }

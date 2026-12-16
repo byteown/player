@@ -14,6 +14,8 @@ use crate::{Accounts, Authorization, Catalog, CatalogCapabilities, Error, LikePa
 
 #[cfg(feature = "yandex-playback")]
 mod playback;
+#[cfg(feature = "yandex-playback")]
+pub use playback::start_with_token;
 #[cfg(test)]
 mod tests;
 
@@ -184,6 +186,14 @@ impl Yandex {
 
     pub fn new_default(vault: Box<dyn CredentialStore>) -> Result<Self, Error> {
         Self::new(DEFAULT_CLIENT_ID, None, vault)
+    }
+
+    #[cfg(feature = "yandex-playback")]
+    pub fn access_token(&mut self) -> Result<String, Error> {
+        if self.session()?.expires_at <= now().saturating_add(30) {
+            self.refresh()?;
+        }
+        Ok(self.session()?.access.clone())
     }
 
     pub fn authorize_url(&self) -> Url {

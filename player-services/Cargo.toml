@@ -7,7 +7,7 @@ license.workspace = true
 [features]
 spotify = ["dep:base64", "dep:getrandom", "dep:serde", "dep:serde_json", "dep:sha2", "dep:subtle", "dep:ureq"]
 youtube = ["dep:base64", "dep:futures-util", "dep:getrandom", "dep:serde", "dep:serde_json", "dep:sha2", "dep:subtle", "dep:tokio", "dep:ureq", "dep:ytmapi-rs"]
-spotify-playback = ["spotify", "dep:cpal", "dep:librespot-core", "dep:librespot-playback", "dep:rtrb", "dep:tokio"]
+spotify-playback = ["spotify", "dep:cpal", "dep:librespot-core", "dep:librespot-playback", "dep:rtrb", "dep:rustls", "dep:tokio"]
 yandex = ["dep:getrandom", "dep:serde", "dep:serde_json", "dep:ureq"]
 yandex-playback = ["yandex", "dep:md5", "dep:player-core", "dep:quick-xml"]
 
@@ -23,6 +23,7 @@ player-core = { path = "../player-core", optional = true }
 player-library = { path = "../player-library" }
 quick-xml = { version = "0.42.0", features = ["serialize"], optional = true }
 rtrb = { version = "0.4.1", optional = true }
+rustls = { version = "0.23", default-features = false, features = ["ring"], optional = true }
 serde = { version = "1.0.230", features = ["derive"], optional = true }
 serde_json = { version = "1.0.157", optional = true }
 sha2 = { version = "0.11.3", optional = true }

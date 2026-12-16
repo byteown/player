@@ -156,6 +156,11 @@ pub const DEFAULT_CLIENT_ID: &str = "65b708073fc0480ea92a077233ca87bd";
 pub const DEFAULT_REDIRECT_PORT: u16 = 8898;
 pub const DEFAULT_REDIRECT_PATH: &str = "/login";
 
+#[cfg(feature = "spotify-playback")]
+pub fn init_tls() {
+    playback::ensure_crypto_provider();
+}
+
 impl Spotify {
     pub fn new(client_id: &str, vault: Box<dyn CredentialStore>) -> Result<Self, Error> {
         if client_id.len() != 32 || !client_id.bytes().all(|b| b.is_ascii_hexdigit()) {

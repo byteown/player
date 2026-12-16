@@ -3801,6 +3801,7 @@ dependencies = [
  "player-library",
  "quick-xml 0.42.0",
  "rtrb",
+ "rustls 0.23.49",
  "serde",
  "serde_json",
  "sha2 0.11.3",
