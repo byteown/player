@@ -9,6 +9,7 @@ use player_core::{LibError, PlaybackFailure, Player, Queue};
 use player_library::Service;
 use player_services::{PlaybackSession, PlayerEvent, PlayerState};
 use serde::{Deserialize, Serialize};
+use tauri::ipc::Channel;
 use tokio::sync::oneshot;
 
 const WORKER_ERROR: &str = "Плеер недоступен.";
@@ -42,6 +43,7 @@ pub struct Snapshot {
 }
 
 enum Action {
+    Subscribe(Channel<()>),
     Open(Vec<PathBuf>, f64),
     #[cfg(any(feature = "spotify-playback", feature = "yandex-playback"))]
     OpenService {
@@ -77,6 +79,10 @@ impl Playback {
             })?;
 
         Ok(Self(sender))
+    }
+
+    pub async fn subscribe(&self, events: Channel<()>) -> Result<(), &'static str> {
+        self.send(Action::Subscribe(events)).await.map(|_| ())
     }
 
     pub async fn control(&self, control: Control) -> Result<Snapshot, &'static str> {
@@ -169,6 +175,7 @@ impl LocalPlayback {
     }
 
     fn run(&mut self, receiver: Receiver<Request>) {
+        let mut observer: Option<Channel<()>> = None;
         loop {
             let request = if self.player.is_some()
                 || self.drained.is_some()
@@ -194,6 +201,7 @@ impl LocalPlayback {
 
             if let Some(request) = request {
                 match request.action {
+                    Action::Subscribe(channel) => observer = Some(channel),
                     Action::Open(paths, position) => {
                         self.control(Control::Close);
                         self.open(paths);
@@ -215,9 +223,23 @@ impl LocalPlayback {
                 self.advance_finished();
                 let _ = request.reply.send(self.snapshot());
             } else {
+                // A hidden WebView may suspend timers. Only wake it for a state
+                // transition, and let it query the current snapshot to avoid
+                // applying an old track's events after a user action.
+                let before = self.transport_state();
                 self.advance_finished();
+                if before != self.transport_state()
+                    && let Some(channel) = &observer
+                    && channel.send(()).is_err()
+                {
+                    observer = None;
+                }
             }
         }
+    }
+
+    fn transport_state(&self) -> (bool, Option<PlayerState>) {
+        (self.finished, self.service.as_ref().map(|s| s.state))
     }
 
     fn open(&mut self, paths: Vec<PathBuf>) {

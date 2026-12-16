@@ -104,6 +104,18 @@ async fn choose_audio(
 }
 
 #[tauri::command]
+async fn subscribe_playback(
+    window: tauri::WebviewWindow,
+    player: State<'_, audio::Playback>,
+    events: tauri::ipc::Channel<()>,
+) -> Result<(), &'static str> {
+    if window.label() != "main" {
+        return Err("Недоступно в этом окне.");
+    }
+    player.subscribe(events).await
+}
+
+#[tauri::command]
 async fn playback(
     player: State<'_, audio::Playback>,
     control: audio::Control,
@@ -586,6 +598,7 @@ pub fn run() {
             play_local,
             save_queue,
             load_queue,
+            subscribe_playback,
             playback
         ])
         .run(tauri::generate_context!())

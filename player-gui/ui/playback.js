@@ -179,7 +179,19 @@ localSeek.addEventListener("input", () => localText($("local-elapsed"), localTim
 localSeek.addEventListener("change", () => controlPlayback("seek", { seconds: localSeek.valueAsNumber }));
 localVolume.addEventListener("change", () => controlPlayback("volume", { value: localVolume.valueAsNumber }));
 
-refreshPlayback();
+async function watchPlayback() {
+  try {
+    const events = new window.__TAURI__.core.Channel();
+    events.onmessage = () => {
+      if (document.hidden && !youtube.active) void refreshPlayback();
+    };
+    await invoke("subscribe_playback", {events});
+  } catch {
+    // Older clients still have the regular status poll.
+  }
+  await refreshPlayback();
+}
+void watchPlayback();
 window.addEventListener("focus", () => {
   if (localPlayback?.title) refreshPlayback();
 });
