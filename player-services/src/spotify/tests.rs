@@ -75,3 +75,79 @@ fn rejects_missing_remote_ids_and_unsafe_cover_urls() {
         .unwrap();
     assert_eq!(track.metadata.cover_url, None);
 }
+
+#[test]
+fn begin_connect_replaces_pending_listener_and_retries_short_rate_limits() {
+    use crate::Accounts;
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+
+    struct NoStore;
+    impl CredentialStore for NoStore {
+        fn load(&self) -> std::io::Result<Option<Vec<u8>>> {
+            Ok(None)
+        }
+        fn store(&self, _payload: &mut [u8]) -> std::io::Result<()> {
+            Ok(())
+        }
+        fn clear(&self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let mut spotify = Spotify::new_default(Box::new(NoStore)).unwrap();
+    let first = spotify.begin_connect().unwrap();
+    let second = spotify.begin_connect().unwrap();
+    assert!(matches!(first, crate::Authorization::Browser { .. }));
+    assert!(matches!(second, crate::Authorization::Browser { .. }));
+    spotify.cancel_connect();
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = std::thread::spawn(move || {
+        for status in ["429 Too Many Requests\r\nRetry-After: 0", "200 OK"] {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut buf = [0_u8; 512];
+            let _ = stream.read(&mut buf);
+            let body = if status.starts_with("200") {
+                r#"{"ok":true}"#
+            } else {
+                ""
+            };
+            let reply = format!(
+                "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            stream.write_all(reply.as_bytes()).unwrap();
+        }
+    });
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .http_status_as_error(false)
+        .build()
+        .into();
+    let url = format!("http://{addr}/test");
+    let out: Value = crate::browser::send_with_backoff(|| agent.get(&url).call()).unwrap();
+    assert_eq!(out["ok"], true);
+    server.join().unwrap();
+
+    let long_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let long_addr = long_listener.local_addr().unwrap();
+    let long_server = std::thread::spawn(move || {
+        let (mut stream, _) = long_listener.accept().unwrap();
+        let mut buf = [0_u8; 512];
+        let _ = stream.read(&mut buf);
+        stream
+            .write_all(b"HTTP/1.1 429 Too Many Requests\r\nRetry-After: 3600\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+            .unwrap();
+    });
+    let long_url = format!("http://{long_addr}/long");
+    let err =
+        crate::browser::send_with_backoff::<Value>(|| agent.get(&long_url).call()).unwrap_err();
+    assert_eq!(
+        err,
+        Error::RateLimited {
+            retry_after: Some(std::time::Duration::from_secs(3600))
+        }
+    );
+    long_server.join().unwrap();
+}

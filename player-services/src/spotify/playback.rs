@@ -27,6 +27,31 @@ use crate::{Error, Playback, PlaybackCapabilities, PlaybackSession, PlayerEvent,
 const RATE: u32 = 44_100;
 const SAMPLES: usize = RATE as usize / 5 * 2;
 
+pub(super) fn resolve_username(client_id: &str, access: &str) -> Result<String, Error> {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|_| Error::Unavailable)?;
+    let config = SessionConfig {
+        client_id: client_id.to_owned(),
+        autoplay: Some(false),
+        ..Default::default()
+    };
+    runtime.block_on(async {
+        let session = Session::new(config, None);
+        let connected = tokio::time::timeout(
+            Duration::from_secs(10),
+            session.connect(Credentials::with_access_token(access.to_owned()), false),
+        )
+        .await
+        .map_err(|_| Error::Unavailable)?;
+        connected.map_err(|_| Error::AuthorizationRequired)?;
+        let username = session.username();
+        session.shutdown();
+        Ok(username)
+    })
+}
+
 impl Playback for Spotify {
     fn capabilities(&self) -> PlaybackCapabilities {
         PlaybackCapabilities {

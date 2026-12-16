@@ -19,6 +19,7 @@ mod tests;
 
 const OAUTH: &str = "https://oauth.yandex.ru";
 const API: &str = "https://api.music.yandex.net";
+const CLIENT_HEADER: &str = "YandexMusicAndroid/24023621";
 const PAGE: usize = 75;
 
 use crate::CredentialStore;
@@ -313,6 +314,7 @@ impl Yandex {
             .agent
             .get(format!("{API}/{path}"))
             .header("Authorization", format!("OAuth {access}"))
+            .header("X-Yandex-Music-Client", CLIENT_HEADER)
             .query_pairs(params.iter().copied())
             .call()
             .map_err(|_| Error::Unavailable)?;
@@ -370,6 +372,7 @@ impl Yandex {
             agent
                 .post(format!("{API}/tracks"))
                 .header("Authorization", format!("OAuth {access}"))
+                .header("X-Yandex-Music-Client", CLIENT_HEADER)
                 .send_form([("track-ids", id_list.as_str()), ("with-positions", "false")])
                 .map_err(|_| Error::Unavailable)
                 .and_then(decode::<ResultBody<Vec<YandexTrack>>>)
@@ -680,6 +683,27 @@ pub fn parse_oauth_fragment(fragment: &str) -> Result<Option<(String, Option<u64
         return Err(Error::InvalidResponse);
     }
     Ok(Some((token, expires_in)))
+}
+
+pub fn parse_oauth_input(raw: &str) -> Result<(String, Option<u64>), Error> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > 8192 {
+        return Err(Error::AuthorizationRequired);
+    }
+    if let Ok(url) = Url::parse(trimmed) {
+        let Some(fragment) = url.fragment() else {
+            return Err(Error::AuthorizationRequired);
+        };
+        return parse_oauth_fragment(fragment)?.ok_or(Error::AuthorizationRequired);
+    }
+    if trimmed.starts_with('#') || trimmed.contains("access_token=") || trimmed.contains("error=") {
+        let fragment = trimmed.strip_prefix('#').unwrap_or(trimmed);
+        return parse_oauth_fragment(fragment)?.ok_or(Error::AuthorizationRequired);
+    }
+    if valid_token(trimmed) && !trimmed.contains(['=', '&', '#', ':']) {
+        return Ok((trimmed.to_owned(), None));
+    }
+    Err(Error::AuthorizationRequired)
 }
 
 fn valid_token(value: &str) -> bool {

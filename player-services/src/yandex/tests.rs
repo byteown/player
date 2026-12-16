@@ -88,4 +88,27 @@ fn builds_default_authorize_url_and_parses_oauth_fragments() {
         parse_oauth_fragment("access_token=bad%20token"),
         Err(Error::InvalidResponse)
     );
+
+    assert_eq!(
+        parse_oauth_input("https://music.yandex.ru/#access_token=y0_url_tok&expires_in=7200")
+            .unwrap(),
+        ("y0_url_tok".to_owned(), Some(7200))
+    );
+    assert_eq!(
+        parse_oauth_input("#access_token=y0_frag_tok").unwrap(),
+        ("y0_frag_tok".to_owned(), None)
+    );
+    assert_eq!(
+        parse_oauth_input("y0_bare_tok").unwrap(),
+        ("y0_bare_tok".to_owned(), None)
+    );
+    assert_eq!(
+        parse_oauth_input("https://music.yandex.ru/#error=access_denied"),
+        Err(Error::Cancelled)
+    );
+    assert_eq!(
+        parse_oauth_input("https://music.yandex.ru/"),
+        Err(Error::AuthorizationRequired)
+    );
+    assert_eq!(parse_oauth_input("   "), Err(Error::AuthorizationRequired));
 }

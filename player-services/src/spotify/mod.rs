@@ -28,24 +28,66 @@ impl Api for SpotifyApi {
     const SERVICE: Service = Service::Spotify;
     const SCOPE: &'static str = SCOPES;
     fn profile(client: &Spotify, access: &str) -> Result<ConnectionInfo, Error> {
-        let profile: Profile = client.get_with_access("me", &[], access)?;
-        let name = profile
-            .display_name
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or_else(|| profile.id.clone());
-        let info = ConnectionInfo {
-            service: Service::Spotify,
-            account_id: profile
-                .account_id
-                .filter(|s| !s.is_empty())
-                .unwrap_or(profile.id),
-            display_name: name,
-            last_sync_at: None,
-        };
-        info.is_valid()
-            .then_some(info)
-            .ok_or(Error::InvalidResponse)
+        match client.get_with_access::<Profile>("me", &[], access) {
+            Ok(profile) => {
+                let name = profile
+                    .display_name
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or_else(|| profile.id.clone());
+                let info = ConnectionInfo {
+                    service: Service::Spotify,
+                    account_id: profile
+                        .account_id
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or(profile.id),
+                    display_name: name,
+                    last_sync_at: None,
+                };
+                info.is_valid()
+                    .then_some(info)
+                    .ok_or(Error::InvalidResponse)
+            }
+            Err(Error::RateLimited { .. }) if client.client_id == DEFAULT_CLIENT_ID => {
+                fallback_profile(&client.client_id, access)
+            }
+            Err(error) => Err(error),
+        }
     }
+}
+
+fn fallback_profile(client_id: &str, access: &str) -> Result<ConnectionInfo, Error> {
+    #[cfg(feature = "spotify-playback")]
+    match playback::resolve_username(client_id, access) {
+        Ok(username) if !username.trim().is_empty() => {
+            let info = ConnectionInfo {
+                service: Service::Spotify,
+                account_id: username.clone(),
+                display_name: username,
+                last_sync_at: None,
+            };
+            if info.is_valid() {
+                return Ok(info);
+            }
+        }
+        Err(Error::AuthorizationRequired) => return Err(Error::AuthorizationRequired),
+        _ => {}
+    }
+    #[cfg(not(feature = "spotify-playback"))]
+    let _ = client_id;
+
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(access.as_bytes());
+    let mut account_id = String::from("spotify-");
+    for byte in &digest[..8] {
+        use std::fmt::Write as _;
+        let _ = write!(account_id, "{byte:02x}");
+    }
+    Ok(ConnectionInfo {
+        service: Service::Spotify,
+        account_id,
+        display_name: "Spotify".to_owned(),
+        last_sync_at: None,
+    })
 }
 
 #[derive(Deserialize)]

@@ -52,7 +52,7 @@ impl YouTubeMusic {
     }
 
     pub fn connect_with_cookies(&mut self, raw_cookies: &str) -> Result<ConnectionInfo, Error> {
-        let cookies = validate_cookie_header(raw_cookies)?;
+        let cookies = extract_cookie_header(raw_cookies)?;
         let (yt, display_name) = self.runtime.block_on(async {
             let yt = YtMusicBuilder::new_rustls_tls()
                 .with_browser_token_cookie(cookies.clone())
@@ -275,6 +275,139 @@ impl Catalog for YouTubeMusic {
     }
 }
 
+pub fn extract_cookie_header(raw: &str) -> Result<String, Error> {
+    let trimmed = raw.trim();
+    if !(16..=65_536).contains(&trimmed.len()) {
+        return Err(Error::AuthorizationRequired);
+    }
+    if let Some(extracted) = extract_from_curl_or_fetch_or_headers(trimmed) {
+        return validate_cookie_header(&extracted);
+    }
+    let candidate = strip_cookie_prefix(trimmed);
+    validate_cookie_header(candidate)
+}
+
+fn strip_cookie_prefix(input: &str) -> &str {
+    let trimmed = input.trim();
+    if trimmed.len() >= 7 && trimmed[..7].eq_ignore_ascii_case("cookie:") {
+        trimmed[7..].trim()
+    } else {
+        trimmed
+    }
+}
+
+fn extract_from_curl_or_fetch_or_headers(input: &str) -> Option<String> {
+    // 1. Copy as cURL (bash or cmd)
+    if (input.starts_with("curl ")
+        || input.contains(" -H ")
+        || input.contains(" --header ")
+        || input.contains(" -b "))
+        && let Some(cookie) = extract_curl_cookie(input)
+    {
+        return Some(cookie);
+    }
+    // 2. Copy as fetch ("cookie": "...")
+    if let Some(cookie) = extract_fetch_cookie(input) {
+        return Some(cookie);
+    }
+    // 3. Multi-line raw HTTP request headers
+    if input.contains('\n') {
+        for line in input.lines() {
+            let line = line.trim();
+            if line.len() >= 7 && line[..7].eq_ignore_ascii_case("cookie:") {
+                let value = line[7..].trim();
+                if !value.is_empty() {
+                    return Some(value.to_owned());
+                }
+            }
+        }
+    }
+    None
+}
+
+fn extract_curl_cookie(input: &str) -> Option<String> {
+    let normalized = if input.contains("^\"") {
+        input.replace("^\"", "\"").replace("^^", "^")
+    } else {
+        input.to_owned()
+    };
+    let lower = normalized.to_ascii_lowercase();
+    for marker in [
+        "-H 'cookie:",
+        "-H \"cookie:",
+        "--header 'cookie:",
+        "--header \"cookie:",
+        "-H $'cookie:",
+    ] {
+        let lower_marker = marker.to_ascii_lowercase();
+        if let Some(pos) = lower.find(&lower_marker) {
+            let quote = if marker.contains('\'') { '\'' } else { '"' };
+            let start = pos + lower_marker.len();
+            if let Some(value) = read_quoted(&normalized[start..], quote) {
+                return Some(value.trim().to_owned());
+            }
+        }
+    }
+    for flag in ["-b ", "--cookie "] {
+        let mut offset = 0;
+        while let Some(rel) = normalized[offset..].find(flag) {
+            let after = offset + rel + flag.len();
+            let rest = normalized[after..].trim_start();
+            let quote = rest.chars().next();
+            if matches!(quote, Some('\'' | '"')) {
+                let q = quote.unwrap();
+                if let Some(value) = read_quoted(&rest[1..], q) {
+                    return Some(value.trim().to_owned());
+                }
+            }
+            offset = after;
+        }
+    }
+    None
+}
+
+fn extract_fetch_cookie(input: &str) -> Option<String> {
+    let lower = input.to_ascii_lowercase();
+    for key in ["\"cookie\"", "'cookie'"] {
+        let mut offset = 0;
+        while let Some(rel) = lower[offset..].find(key) {
+            let after_key = offset + rel + key.len();
+            let rest = input[after_key..].trim_start();
+            if let Some(after_colon) = rest.strip_prefix(':') {
+                let value_part = after_colon.trim_start();
+                if let Some(quote) = value_part
+                    .chars()
+                    .next()
+                    .filter(|c| matches!(c, '"' | '\''))
+                    && let Some(value) = read_quoted(&value_part[1..], quote)
+                {
+                    return Some(value.trim().to_owned());
+                }
+            }
+            offset = after_key;
+        }
+    }
+    None
+}
+
+fn read_quoted(rest: &str, quote: char) -> Option<String> {
+    let mut out = String::new();
+    let mut chars = rest.chars();
+    while let Some(ch) = chars.next() {
+        if ch == '\\' {
+            if let Some(escaped) = chars.next() {
+                out.push(escaped);
+            }
+            continue;
+        }
+        if ch == quote {
+            return Some(out);
+        }
+        out.push(ch);
+    }
+    None
+}
+
 pub fn validate_cookie_header(raw: &str) -> Result<String, Error> {
     let trimmed = raw.trim();
     if !(16..=32_768).contains(&trimmed.len()) || trimmed.bytes().any(|b| b < 0x20 || b == 0x7f) {
@@ -282,6 +415,7 @@ pub fn validate_cookie_header(raw: &str) -> Result<String, Error> {
     }
     let mut sapisid = None;
     let mut secure_3p_sapisid = None;
+    let mut secure_1p_sapisid = None;
     let mut has_session_cookie = false;
     let mut pairs = Vec::new();
     for part in trimmed.split(';') {
@@ -300,12 +434,16 @@ pub fn validate_cookie_header(raw: &str) -> Result<String, Error> {
         match name {
             "SAPISID" => sapisid = Some(value.to_owned()),
             "__Secure-3PAPISID" => secure_3p_sapisid = Some(value.to_owned()),
-            "SID" | "__Secure-3PSID" | "HSID" | "SSID" => has_session_cookie = true,
+            "__Secure-1PAPISID" => secure_1p_sapisid = Some(value.to_owned()),
+            "SID" | "__Secure-3PSID" | "__Secure-1PSID" | "HSID" | "SSID" => {
+                has_session_cookie = true
+            }
             _ => {}
         }
         pairs.push(format!("{name}={value}"));
     }
-    let Some(effective_sapisid) = sapisid.clone().or(secure_3p_sapisid) else {
+    let Some(effective_sapisid) = sapisid.clone().or(secure_3p_sapisid).or(secure_1p_sapisid)
+    else {
         return Err(Error::AuthorizationRequired);
     };
     if !has_session_cookie {
@@ -495,6 +633,38 @@ mod tests {
         let normalized_3p = validate_cookie_header(three_p).unwrap();
         assert!(normalized_3p.contains("SAPISID=3papi;"));
         assert!(normalized_3p.ends_with(';'));
+
+        let one_p = "__Secure-1PSID=sid1p; __Secure-1PAPISID=1papi";
+        let normalized_1p = validate_cookie_header(one_p).unwrap();
+        assert!(normalized_1p.contains("SAPISID=1papi;"));
+
+        let curl_bash = "curl 'https://music.youtube.com/youtubei/v1/browse' \\\n  -H 'accept: */*' \\\n  -H 'cookie: SID=curl_sid; __Secure-3PAPISID=curl_sapi' \\\n  --data-raw '{}'";
+        let from_curl = extract_cookie_header(curl_bash).unwrap();
+        assert!(from_curl.contains("SAPISID=curl_sapi;"));
+        assert!(from_curl.contains("SID=curl_sid;"));
+
+        let curl_b = "curl 'https://music.youtube.com' -b \"HSID=h1; __Secure-1PAPISID=p1\"";
+        assert!(
+            extract_cookie_header(curl_b)
+                .unwrap()
+                .contains("SAPISID=p1;")
+        );
+
+        let fetch_js = r#"fetch("https://music.youtube.com/youtubei/v1/browse", { "headers": { "cookie": "SSID=fetch_ssid; SAPISID=fetch_sapi" } });"#;
+        let from_fetch = extract_cookie_header(fetch_js).unwrap();
+        assert!(from_fetch.contains("SSID=fetch_ssid;"));
+        assert!(from_fetch.contains("SAPISID=fetch_sapi;"));
+
+        let headers = "Host: music.youtube.com\r\nUser-Agent: Mozilla/5.0\r\nCookie: __Secure-1PSID=hdr_sid; __Secure-3PAPISID=hdr_sapi\r\nAccept: */*";
+        let from_headers = extract_cookie_header(headers).unwrap();
+        assert!(from_headers.contains("SAPISID=hdr_sapi;"));
+
+        let prefixed = "Cookie: SID=pref_sid; SAPISID=pref_sapi";
+        assert!(
+            extract_cookie_header(prefixed)
+                .unwrap()
+                .contains("SID=pref_sid;")
+        );
 
         assert_eq!(
             validate_cookie_header("HSID=abc; SID=def"),

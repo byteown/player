@@ -1,6 +1,4 @@
 use std::{
-    io::{self, Read},
-    sync::Mutex,
     thread,
     time::{Duration, Instant},
 };
@@ -15,7 +13,7 @@ use super::{Catalog, Id, Yandex};
 use crate::{Error, Playback, PlaybackCapabilities, PlaybackSession, PlayerEvent, PlayerState};
 
 const MAX_XML: u64 = 32 * 1024;
-const MAX_AUDIO: u64 = 512 * 1024 * 1024;
+const MAX_AUDIO: u64 = 64 * 1024 * 1024;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -23,7 +21,10 @@ struct DownloadInfo {
     codec: String,
     bitrate_in_kbps: u32,
     download_info_url: String,
+    #[serde(default)]
     preview: bool,
+    #[serde(default)]
+    direct: bool,
 }
 
 #[derive(Deserialize)]
@@ -39,6 +40,7 @@ impl Playback for Yandex {
         PlaybackCapabilities {
             embedded: true,
             pause: true,
+            seek: true,
             volume: true,
             background: true,
             ..Default::default()
@@ -49,9 +51,6 @@ impl Playback for Yandex {
         source: &SourceId,
         position: Duration,
     ) -> Result<Box<dyn PlaybackSession>, Error> {
-        if !position.is_zero() {
-            return Err(Error::Unsupported);
-        }
         let SourceId::Remote {
             service: Service::YandexMusic,
             track_id,
@@ -60,29 +59,54 @@ impl Playback for Yandex {
             return Err(Error::TrackUnavailable);
         };
         let id = Id::String(track_id.clone()).into_id()?;
-        let track = self.track(source)?;
+        let duration_hint = self
+            .track(source)
+            .ok()
+            .and_then(|track| track.metadata.duration_ms)
+            .map(Duration::from_millis);
         let choices: Vec<DownloadInfo> = self.get(&format!("tracks/{id}/download-info"), &[])?;
         let choice = choices
-            .into_iter()
+            .iter()
             .filter(|info| !info.preview && info.codec.eq_ignore_ascii_case("mp3"))
             .max_by_key(|info| info.bitrate_in_kbps)
+            .or_else(|| {
+                choices
+                    .iter()
+                    .filter(|info| {
+                        !info.preview
+                            && (info.codec.eq_ignore_ascii_case("aac")
+                                || info.codec.eq_ignore_ascii_case("mp4"))
+                    })
+                    .max_by_key(|info| info.bitrate_in_kbps)
+            })
             .ok_or(Error::TrackUnavailable)?;
+        let ext = if choice.codec.eq_ignore_ascii_case("mp3") {
+            "mp3"
+        } else if choice.codec.eq_ignore_ascii_case("mp4") {
+            "mp4"
+        } else {
+            "aac"
+        };
         let agent = ureq::Agent::config_builder()
             .max_redirects(0)
             .timeout_connect(Some(Duration::from_secs(5)))
-            .timeout_recv_response(Some(Duration::from_secs(8)))
-            .timeout_per_read(Some(Duration::from_secs(4)))
+            .timeout_recv_response(Some(Duration::from_secs(10)))
+            .timeout_global(Some(Duration::from_secs(30)))
             .http_status_as_error(false)
             .build()
             .into();
         let metadata_url = allowed_url(&choice.download_info_url)?;
-        let xml = retrieve(&agent, metadata_url)?
-            .into_body()
-            .with_config()
-            .limit(MAX_XML)
-            .read_to_string()
-            .map_err(|_| Error::InvalidResponse)?;
-        let exact = direct_link(&xml)?;
+        let exact = if choice.direct {
+            metadata_url
+        } else {
+            let xml = retrieve(&agent, metadata_url)?
+                .into_body()
+                .with_config()
+                .limit(MAX_XML)
+                .read_to_string()
+                .map_err(|_| Error::InvalidResponse)?;
+            direct_link(&xml, &choice.codec)?
+        };
         let response = retrieve(&agent, exact)?;
         let content_type = response
             .headers()
@@ -92,23 +116,28 @@ impl Playback for Yandex {
         if !valid_audio_content_type(content_type) {
             return Err(Error::InvalidResponse);
         }
-        let reader = response.into_body().into_reader();
-        let limited = LimitedRead {
-            inner: Mutex::new(Box::new(reader)),
-            remaining: MAX_AUDIO,
+        let bytes = response
+            .into_body()
+            .with_config()
+            .limit(MAX_AUDIO)
+            .read_to_vec()
+            .map_err(|_| Error::Unavailable)?;
+        let detected_ext = if bytes.get(4..8) == Some(b"ftyp") {
+            "mp4"
+        } else {
+            ext
         };
-        let decoder =
-            PartDecoder::from_reader(limited, Some("mp3")).map_err(|_| Error::InvalidResponse)?;
-        let duration = track
-            .metadata
-            .duration_ms
-            .map(Duration::from_millis)
-            .or(decoder.duration());
+        let decoder = PartDecoder::from_bytes(bytes, Some(detected_ext))
+            .map_err(|_| Error::InvalidResponse)?;
+        let duration = duration_hint.or(decoder.duration());
         let player = Player::from_decoder(decoder).map_err(|_| Error::PlaybackDevice)?;
+        if !position.is_zero() && duration.is_none_or(|total| position < total) {
+            player.seek(position);
+        }
         Ok(Box::new(YandexSession {
             player: Some(player),
             duration,
-            last_position: Duration::ZERO,
+            last_position: position,
             last_activity: Instant::now(),
             state: None,
             pending: None,
@@ -153,8 +182,10 @@ fn allowed_url(value: &str) -> Result<Url, Error> {
     let allowed = url.host_str().is_some_and(|host| {
         [
             "music.yandex.net",
+            "music.yandex.ru",
             "storage.yandex.net",
             "storage.mds.yandex.net",
+            "mds.yandex.net",
             "strm.yandex.net",
         ]
         .iter()
@@ -178,7 +209,7 @@ fn allowed_url(value: &str) -> Result<Url, Error> {
     }
 }
 
-fn direct_link(xml: &str) -> Result<Url, Error> {
+fn direct_link(xml: &str, codec: &str) -> Result<Url, Error> {
     let info: Descriptor = quick_xml::de::from_str(xml).map_err(|_| Error::InvalidResponse)?;
     let path = info
         .path
@@ -190,8 +221,8 @@ fn direct_link(xml: &str) -> Result<Url, Error> {
             .host
             .contains(|ch: char| !ch.is_ascii_alphanumeric() && ch != '.' && ch != '-')
         || info.ts.is_empty()
-        || info.ts.len() > 24
-        || !info.ts.bytes().all(|b| b.is_ascii_digit())
+        || info.ts.len() > 32
+        || !info.ts.bytes().all(|b| b.is_ascii_hexdigit())
         || info.s.is_empty()
         || info.s.len() > 128
         || path.contains(['\\', '?', '#'])
@@ -208,35 +239,17 @@ fn direct_link(xml: &str) -> Result<Url, Error> {
     digest.update(b"XGRlBW9FXlekgbPrRHuSiA");
     digest.update(path.as_bytes());
     digest.update(info.s.as_bytes());
+    let endpoint = if codec.eq_ignore_ascii_case("aac") {
+        "get-aac"
+    } else {
+        "get-mp3"
+    };
     allowed_url(&format!(
-        "https://{}/get-mp3/{:x}/{}/{path}",
+        "https://{}/{endpoint}/{:x}/{}/{path}",
         info.host,
         digest.finalize(),
         info.ts
     ))
-}
-
-struct LimitedRead {
-    inner: Mutex<Box<dyn Read + Send>>,
-    remaining: u64,
-}
-impl Read for LimitedRead {
-    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        if buf.is_empty() {
-            return Ok(0);
-        }
-        let size = buf.len().min(self.remaining as usize);
-        if size == 0 {
-            return Err(io::Error::other("Audio response exceeds limit"));
-        }
-        let inner = self
-            .inner
-            .get_mut()
-            .map_err(|_| io::Error::other("Audio reader unavailable"))?;
-        let read = inner.read(&mut buf[..size])?;
-        self.remaining -= read as u64;
-        Ok(read)
-    }
 }
 
 struct YandexSession {
@@ -302,6 +315,14 @@ impl PlaybackSession for YandexSession {
         }
         Ok(())
     }
+    fn seek(&mut self, position: Duration) -> Result<(), Error> {
+        self.player
+            .as_ref()
+            .ok_or(Error::TrackUnavailable)?
+            .seek(position);
+        self.last_activity = Instant::now();
+        Ok(())
+    }
     fn volume(&mut self, level: f32) -> Result<(), Error> {
         if !level.is_finite() {
             return Err(Error::InvalidResponse);
@@ -319,14 +340,21 @@ mod tests {
     use super::*;
     #[test]
     fn only_uses_provider_cdn_descriptors() {
-        let xml = "<download-info><host>music.yandex.net</host><path>/song.mp3</path><ts>123</ts><s>fixture</s></download-info>";
-        let url = direct_link(xml).unwrap();
+        let xml = "<download-info><host>music.yandex.net</host><path>/song.mp3</path><ts>00062ab3f1</ts><s>fixture</s></download-info>";
+        let url = direct_link(xml, "mp3").unwrap();
         assert_eq!(url.host_str(), Some("music.yandex.net"));
-        assert!(url.path().ends_with("/123/song.mp3"));
+        assert!(url.path().starts_with("/get-mp3/"));
+        assert!(url.path().ends_with("/00062ab3f1/song.mp3"));
+
+        let aac_url = direct_link(xml, "aac").unwrap();
+        assert!(aac_url.path().starts_with("/get-aac/"));
+
         for good in [
             "https://s123.storage.yandex.net/track.mp3",
             "https://s1.storage.mds.yandex.net/track.mp3",
+            "https://s1.mds.yandex.net/track.mp3",
             "https://strm.yandex.net/track.mp3",
+            "https://music.yandex.ru/get-mp3/track.mp3",
         ] {
             assert!(allowed_url(good).is_ok(), "{good}");
         }
@@ -338,7 +366,8 @@ mod tests {
         ] {
             assert!(matches!(allowed_url(bad), Err(Error::InvalidResponse)));
         }
-        assert!(direct_link(&xml.replace("music.yandex.net", "127.0.0.1")).is_err());
+        assert!(direct_link(&xml.replace("music.yandex.net", "127.0.0.1"), "mp3").is_err());
+        assert!(direct_link(&xml.replace("00062ab3f1", "not_hex!"), "mp3").is_err());
         for bad_path in [
             "/encraw/track.mp3",
             "/../track.mp3",
@@ -346,7 +375,7 @@ mod tests {
             "/song.mp3#frag",
         ] {
             assert!(
-                direct_link(&xml.replace("/song.mp3", bad_path)).is_err(),
+                direct_link(&xml.replace("/song.mp3", bad_path), "mp3").is_err(),
                 "{bad_path}"
             );
         }

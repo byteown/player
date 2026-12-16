@@ -3,7 +3,10 @@ use crate::{Accounts, Authorization, CredentialStore, Error};
 use oauth::PendingAuth;
 use player_library::{ConnectionInfo, Service};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
-use std::time::{Duration, SystemTime};
+use std::{
+    thread,
+    time::{Duration, SystemTime},
+};
 use url::Url;
 
 pub trait Api: Send + Sized {
@@ -102,20 +105,23 @@ impl<P: Api> BrowserClient<P> {
         let old = self.session()?;
         let refresh = old.refresh.clone();
         let connection = old.connection.clone();
-        let response = self
-            .agent
-            .post(P::TOKEN)
-            .send_form(self.token_params([
+        let mut unauthorized = false;
+        let tokens = send_with_backoff::<TokenResponse>(|| {
+            let response = self.agent.post(P::TOKEN).send_form(self.token_params([
                 ("grant_type", "refresh_token"),
                 ("refresh_token", &refresh),
                 ("client_id", &self.client_id),
-            ]))
-            .map_err(|_| Error::Unavailable)?;
-        if response.status().as_u16() == 400 || response.status().as_u16() == 401 {
+            ]))?;
+            if matches!(response.status().as_u16(), 400 | 401) {
+                unauthorized = true;
+            }
+            Ok(response)
+        });
+        if unauthorized {
             self.disconnect()?;
             return Err(Error::AuthorizationRequired);
         }
-        let tokens: TokenResponse = decode(response)?;
+        let tokens = tokens?;
         let renewed = self.materialize(tokens, Some(refresh), connection)?;
         self.install(renewed)
     }
@@ -168,14 +174,14 @@ impl<P: Api> BrowserClient<P> {
         params: &[(&str, &str)],
         access: &str,
     ) -> Result<T, Error> {
-        let response = self
-            .agent
-            .get(format!("{}/{path}", P::BASE))
-            .header("Authorization", format!("Bearer {access}"))
-            .query_pairs(params.iter().copied())
-            .call()
-            .map_err(|_| Error::Unavailable)?;
-        decode(response)
+        let url = format!("{}/{path}", P::BASE);
+        send_with_backoff(|| {
+            self.agent
+                .get(&url)
+                .header("Authorization", format!("Bearer {access}"))
+                .query_pairs(params.iter().copied())
+                .call()
+        })
     }
 }
 impl<P: Api> Accounts for BrowserClient<P> {
@@ -191,6 +197,7 @@ impl<P: Api> Accounts for BrowserClient<P> {
     }
 
     fn begin_connect(&mut self) -> Result<Authorization, Error> {
+        self.cancel_connect();
         let (pending, url) = PendingAuth::start_with_redirect(
             &self.client_id,
             Url::parse(P::AUTHORIZE).expect("fixed URL"),
@@ -212,18 +219,15 @@ impl<P: Api> Accounts for BrowserClient<P> {
             }
         };
         let attempt = self.pending.take().ok_or(Error::AuthorizationRequired)?;
-        let response = self
-            .agent
-            .post(P::TOKEN)
-            .send_form(self.token_params([
+        let tokens: TokenResponse = send_with_backoff(|| {
+            self.agent.post(P::TOKEN).send_form(self.token_params([
                 ("grant_type", "authorization_code"),
                 ("client_id", &self.client_id),
                 ("code", &code),
                 ("redirect_uri", attempt.redirect.as_str()),
                 ("code_verifier", &attempt.verifier),
             ]))
-            .map_err(|_| Error::Unavailable)?;
-        let tokens: TokenResponse = decode(response)?;
+        })?;
         if !valid_token(&tokens.access_token) {
             return Err(Error::InvalidResponse);
         }
@@ -276,6 +280,25 @@ pub(crate) fn now() -> u64 {
         .elapsed()
         .unwrap_or_default()
         .as_secs()
+}
+
+pub(crate) fn send_with_backoff<T: DeserializeOwned>(
+    mut request: impl FnMut() -> Result<ureq::http::Response<ureq::Body>, ureq::Error>,
+) -> Result<T, Error> {
+    for attempt in 1_u64..=3 {
+        let response = request().map_err(|_| Error::Unavailable)?;
+        match decode(response) {
+            Err(Error::RateLimited { retry_after }) if attempt < 3 => {
+                let delay = retry_after.unwrap_or_else(|| Duration::from_secs(2 * attempt));
+                if delay > Duration::from_secs(10) {
+                    return Err(Error::RateLimited { retry_after });
+                }
+                thread::sleep(delay);
+            }
+            other => return other,
+        }
+    }
+    unreachable!()
 }
 
 fn decode<T: DeserializeOwned>(mut response: ureq::http::Response<ureq::Body>) -> Result<T, Error> {
