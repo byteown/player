@@ -1,4 +1,4 @@
-use std::{io::Read, path::Path, time::Duration};
+use std::{io::Read, path::Path, sync::Arc, time::Duration};
 
 use symphonia::{
     core::{
@@ -36,7 +36,15 @@ impl PartDecoder {
 
     /// Decode from an already authorized, bounded in-memory buffer so Symphonia can seek freely.
     pub fn from_bytes(bytes: Vec<u8>, extension: Option<&str>) -> Result<Self, LibError> {
-        let reader = probe(Box::new(std::io::Cursor::new(bytes)), extension)?;
+        let shared: Arc<[u8]> = bytes.into();
+        let reader = match extension {
+            Some(ext) => probe(
+                Box::new(std::io::Cursor::new(Arc::clone(&shared))),
+                Some(ext),
+            )
+            .or_else(|_| probe(Box::new(std::io::Cursor::new(shared)), None))?,
+            None => probe(Box::new(std::io::Cursor::new(shared)), None)?,
+        };
         Self::from_format(reader)
     }
 

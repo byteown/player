@@ -50,25 +50,37 @@ impl Drop for Player {
 impl Player {
     pub fn new() -> Result<Player, LibError> {
         let (device, config) = default_output()?;
-        Self::with_output(device, config)
+        Self::with_output(device, config, 1.0)
     }
 
     pub fn from_track(path: &Path) -> Result<Player, LibError> {
-        Self::from_decoder(PartDecoder::open(path)?)
+        Self::from_track_with_volume(path, 1.0)
+    }
+
+    pub fn from_track_with_volume(path: &Path, volume: f32) -> Result<Player, LibError> {
+        Self::from_decoder_with_volume(PartDecoder::open(path)?, volume)
     }
 
     pub fn from_decoder(decoder: PartDecoder) -> Result<Player, LibError> {
+        Self::from_decoder_with_volume(decoder, 1.0)
+    }
+
+    pub fn from_decoder_with_volume(decoder: PartDecoder, volume: f32) -> Result<Player, LibError> {
         let (device, mut config) = default_output()?;
         config.sample_rate = decoder.sample_rate();
         if !can_map_channels(decoder.channels(), usize::from(config.channels)) {
             config.channels = u16::try_from(decoder.channels()).map_err(|_| LibError::Channels)?;
         }
-        let mut player = Self::with_output(device, config)?;
+        let mut player = Self::with_output(device, config, volume)?;
         player.load_decoder(decoder)?;
         Ok(player)
     }
 
-    fn with_output(device: Device, config: StreamConfig) -> Result<Player, LibError> {
+    fn with_output(
+        device: Device,
+        config: StreamConfig,
+        initial_volume: f32,
+    ) -> Result<Player, LibError> {
         let sample_rate = config.sample_rate;
         let channels = usize::from(config.channels);
         if sample_rate == 0 {
@@ -96,7 +108,12 @@ impl Player {
         let paused = Arc::new(AtomicBool::new(false));
         let paused_callback = Arc::clone(&paused);
 
-        let volume = Arc::new(AtomicU32::new(1.0_f32.to_bits()));
+        let initial_volume = if initial_volume.is_finite() {
+            initial_volume.clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
+        let volume = Arc::new(AtomicU32::new(initial_volume.to_bits()));
         let volume_callback = Arc::clone(&volume);
 
         let clear_buf = Arc::new(AtomicBool::new(false));
