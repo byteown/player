@@ -1,9 +1,19 @@
 "use strict";
 
 const youtube = (() => {
-  const origin = "https://com.byteown.player";
+  let origin = "https://com.byteown.player";
+  const allowedOrigin = value => value === "https://com.byteown.player" || /^http:\/\/127\.0\.0\.1:\d+$/.test(value);
   const holder = $("youtube-frame");
   let session;
+
+  function setOrigin(next) {
+    if (typeof next !== "string" || !allowedOrigin(next)) return false;
+    if (origin !== next) {
+      close();
+      origin = next;
+    }
+    return true;
+  }
 
   function send(type, args = {}) {
     session?.frame.contentWindow?.postMessage({type, ...args}, origin);
@@ -20,7 +30,7 @@ const youtube = (() => {
   function fail(code) {
     const reason = ({
       2: "Некорректный идентификатор видео YouTube.",
-      5: "Не удалось воспроизвести это видео в WebView2.",
+      5: "Не удалось воспроизвести это видео во встроенном плеере.",
       100: "Видео удалено или доступ к нему ограничен.",
       101: "Автор запретил встраивание этого видео.",
       150: "Автор запретил встраивание этого видео.",
@@ -38,7 +48,10 @@ const youtube = (() => {
     frame.title = "YouTube — " + track.title;
     frame.setAttribute("sandbox", "allow-scripts allow-same-origin allow-presentation");
     frame.allow = "autoplay; encrypted-media; fullscreen";
-    frame.src = origin + "/index.html";
+    const parentOrigin = window.location?.origin;
+    const query = (parentOrigin === "tauri://localhost" || parentOrigin === "https://tauri.localhost")
+      ? "?parent=" + encodeURIComponent(parentOrigin) : "";
+    frame.src = origin + "/index.html" + query;
     const snapshot = {source: "youtube", title: track.title, volume,
       state: "loading", paused: true, seekable: false, finished: false};
     session = {frame, id: track.track_id, position, snapshot, deadline: setTimeout(() => fail(-1), 25000)};
@@ -83,5 +96,5 @@ const youtube = (() => {
     if (document.querySelector("dialog[open]")) send("pause");
   });
   document.querySelectorAll("dialog").forEach(d => dialogs.observe(d, {attributeFilter:["open"]}));
-  return {open, close, send, get active() { return Boolean(session); }};
+  return {open, close, send, setOrigin, get active() { return Boolean(session); }};
 })();

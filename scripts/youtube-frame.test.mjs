@@ -77,3 +77,48 @@ test("SDK events drive the clock and a hidden frame pauses",()=>{
   sdk.onError({data:153});
   assert.equal(replies.at(-1).code,153);
 });
+
+test("loopback host and tauri://localhost origin handshake validate allowlists",()=>{
+  const events={}, calls=[], views=[];
+  let frame;
+  const holder={replaceChildren(node){frame=node;}};
+  const context={
+    window:{location:{origin:"tauri://localhost"},addEventListener(key,fn){events[key]=fn;}},
+    document:{
+      createElement:()=>({remove(){},setAttribute(){},contentWindow:{postMessage:(...args)=>calls.push(args)}}),
+      addEventListener(){},querySelectorAll:()=>[],querySelector:()=>null
+    },
+    MutationObserver:class {},$:()=>holder,setTimeout:()=>1,clearTimeout(){},
+    renderPlayback:(snap,err)=>views.push([snap && {...snap},err])
+  };
+  run("ui/youtube.js",context);
+  const yt=runInNewContext("youtube",context);
+  assert.equal(yt.setOrigin("https://evil.invalid"),false);
+  assert.equal(yt.setOrigin("http://127.0.0.1:43210"),true);
+  yt.open({title:"Song",track_id:id},0.5);
+  assert.equal(frame.src,"http://127.0.0.1:43210/index.html?parent=tauri%3A%2F%2Flocalhost");
+  events.message({source:frame.contentWindow,origin:"http://127.0.0.1:43210",data:{type:"ready"}});
+  assert.equal(calls[0][1],"http://127.0.0.1:43210");
+
+  const replies=[];
+  const frameCtx={
+    window:{addEventListener(){}},
+    parent:{postMessage:(data,target)=>{replies.push([data,target]);}},
+    document:{head:{append(){}},createElement:()=>({}),addEventListener(){}},
+    location:{origin:"http://127.0.0.1:43210",search:"?parent=tauri%3A%2F%2Flocalhost"}
+  };
+  run("youtube-frame/frame.js",frameCtx);
+  frameCtx.window.onYouTubeIframeAPIReady();
+  assert.deepEqual(replies[0],[{type:"ready"},"tauri://localhost"]);
+
+  const fallbackReplies=[];
+  const fallbackCtx={
+    window:{addEventListener(){}},
+    parent:{postMessage:(data,target)=>{fallbackReplies.push([data,target]);}},
+    document:{head:{append(){}},createElement:()=>({}),addEventListener(){}},
+    location:{origin:"http://127.0.0.1:43210",search:"?parent=https://evil.invalid"}
+  };
+  run("youtube-frame/frame.js",fallbackCtx);
+  fallbackCtx.window.onYouTubeIframeAPIReady();
+  assert.deepEqual(fallbackReplies[0],[{type:"ready"},"http://tauri.localhost"]);
+});

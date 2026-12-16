@@ -17,7 +17,7 @@
       "minHeight": 480
     }],
     "security": {
-      "csp": "default-src 'self'; script-src 'self'; style-src 'self'; connect-src ipc: http://ipc.localhost; img-src 'self' data: https://i.scdn.co https://image-cdn-ak.spotifycdn.com https://image-cdn-fa.spotifycdn.com https://avatars.yandex.net https://avatars.mds.yandex.net https://i.ytimg.com https://i1.ytimg.com https://lh3.googleusercontent.com https://lh3.ggpht.com; frame-src https://com.byteown.player"
+      "csp": "default-src 'self'; script-src 'self'; style-src 'self'; connect-src ipc: http://ipc.localhost; img-src 'self' data: https://i.scdn.co https://image-cdn-ak.spotifycdn.com https://image-cdn-fa.spotifycdn.com https://avatars.yandex.net https://avatars.mds.yandex.net https://i.ytimg.com https://i1.ytimg.com https://lh3.googleusercontent.com https://lh3.ggpht.com; frame-src https://com.byteown.player http://127.0.0.1:*"
     }
   },
   "bundle": {

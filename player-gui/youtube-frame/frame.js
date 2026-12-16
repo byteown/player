@@ -3,8 +3,26 @@
 // This document is served under a separate origin. Never accept arbitrary
 // method names, data URLs, credentials or application commands from it.
 (() => {
-  const parentOrigin = "http://tauri.localhost";
-  if (parent === window || location.origin !== "https://com.byteown.player") return;
+  const allowedParents = new Set([
+    "http://tauri.localhost",
+    "https://tauri.localhost",
+    "tauri://localhost"
+  ]);
+  function resolveParentOrigin() {
+    const param = new URLSearchParams(location.search || "").get("parent");
+    if (param && allowedParents.has(param)) return param;
+    if (document.referrer) {
+      try {
+        const ref = new URL(document.referrer).origin;
+        if (allowedParents.has(ref)) return ref;
+      } catch {}
+    }
+    return "http://tauri.localhost";
+  }
+  const parentOrigin = resolveParentOrigin();
+  const validHost = location.origin === "https://com.byteown.player" ||
+    /^http:\/\/127\.0\.0\.1:\d+$/.test(location.origin);
+  if (parent === window || !validHost) return;
   let player;
   let active = false;
   let initialized = false;
