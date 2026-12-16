@@ -19,11 +19,20 @@ async fn registers_one_account_and_issues_its_first_session() {
     let password = "the first registration password";
     let other_password = "a different registration password";
 
-    for (login, password) in [("bad login", password), ("listener", "short")] {
+    for (login, password) in [
+        ("bad login", password),
+        ("listener", "short"),
+        ("listener", "1234567"),
+    ] {
         let response = register_account(&app, login, password).await;
         assert_eq!(response.0, StatusCode::BAD_REQUEST);
         assert!(response.1.get("token").is_none());
     }
+
+    let eight_char = register_account(&app, "eightchar", "pass1234").await;
+    assert_eq!(eight_char.0, StatusCode::CREATED);
+    assert!(eight_char.1["token"].as_str().is_some());
+    assert!(!sign_in(&app, "eightchar", "pass1234").await.is_empty());
 
     let (first, second) = tokio::join!(
         register_account(&app, "Listener", password),

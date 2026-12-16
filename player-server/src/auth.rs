@@ -16,8 +16,8 @@ pub fn normalize_login(login: &str) -> Option<String> {
 
 pub fn validate_new_password(password: &str) -> Result<()> {
     ensure!(
-        (15..=256).contains(&password.chars().count()),
-        "Password must contain 15 to 256 characters"
+        (8..=256).contains(&password.chars().count()),
+        "Password must contain 8 to 256 characters"
     );
     Ok(())
 }
