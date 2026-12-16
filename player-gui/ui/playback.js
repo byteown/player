@@ -66,11 +66,18 @@ function renderPlayback(snapshot, error = "") {
     setRangeProgress(localSeek);
   }
   localText($("local-duration"), hasDuration ? localTime(duration) : "0:00");
+  if (Number.isFinite(snapshot?.volume)) {
+    queueVolume = snapshot.volume;
+    if (flow) flow.volume = snapshot.volume;
+  }
+  const targetVol = Number.isFinite(snapshot?.volume)
+    ? snapshot.volume
+    : (Number.isFinite(queueVolume) ? queueVolume : localVolume.valueAsNumber);
   if (!localVolume.matches(":active")) {
-    localVolume.value = snapshot?.volume ?? 1;
+    localVolume.value = Number.isFinite(targetVol) ? targetVol : 1;
     setRangeProgress(localVolume);
   }
-  localVolume.disabled = !hasTrack;
+  localVolume.disabled = false;
   updatePanel();
   publishMedia(snapshot);
 }
@@ -84,7 +91,9 @@ async function playProvider(track, command, position = 0) {
   const previous = lastSwitch;
   lastSwitch = new Promise(resolve => { release = resolve; });
   youtube.close();
-  const volume = flow ? flow.volume : queue.active ? queueVolume : localPlayback?.volume ?? localVolume.valueAsNumber;
+  const volume = flow
+    ? flow.volume
+    : (Number.isFinite(queueVolume) ? queueVolume : (localPlayback?.volume ?? localVolume.valueAsNumber));
   renderPlayback(null, "Подключаем источник…");
   try {
     await previous;
@@ -115,6 +124,18 @@ async function controlPlayback(type, value = {}) {
   if (queue.active && (type === "previous" || type === "next")) {
     startEntry(queue.neighbor(type === "next" ? 1 : -1));
     return;
+  }
+  if (type === "volume" && Number.isFinite(value.value)) {
+    const clamped = Math.max(0, Math.min(1, value.value));
+    value = { value: clamped };
+    queueVolume = clamped;
+    if (flow) flow.volume = clamped;
+    if (clamped > 0) savedVolume = clamped;
+    if (!localVolume.matches(":active")) {
+      localVolume.value = clamped;
+      setRangeProgress(localVolume);
+    }
+    scheduleQueueSave();
   }
   if (type === "close") {
     if (flow) stopFlow();
@@ -196,7 +217,15 @@ localSeek.addEventListener("input", () => {
   setRangeProgress(localSeek);
 });
 localSeek.addEventListener("change", () => controlPlayback("seek", { seconds: localSeek.valueAsNumber }));
-localVolume.addEventListener("input", () => setRangeProgress(localVolume));
+let lastVolumeInputAt = 0;
+localVolume.addEventListener("input", () => {
+  setRangeProgress(localVolume);
+  const now = Date.now();
+  if (playbackRequests === 0 && now - lastVolumeInputAt >= 80) {
+    lastVolumeInputAt = now;
+    void controlPlayback("volume", { value: localVolume.valueAsNumber });
+  }
+});
 localVolume.addEventListener("change", () => controlPlayback("volume", { value: localVolume.valueAsNumber }));
 window.addEventListener("DOMContentLoaded", () => {
   setRangeProgress(localSeek);

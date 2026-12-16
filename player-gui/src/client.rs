@@ -1,4 +1,5 @@
 use std::{
+    collections::HashMap,
     net::IpAddr,
     path::PathBuf,
     sync::Mutex,
@@ -14,7 +15,7 @@ mod spotify;
 mod tests;
 mod yandex;
 mod youtube;
-pub use provider::ConnectionStatus;
+pub use provider::{ConnectionStatus, ProviderSyncReport};
 use serde::{Deserialize, Serialize};
 use url::{Host, Url};
 pub use yandex::YandexBegin;
@@ -120,7 +121,9 @@ pub enum ClientError {
     YandexDisconnected,
     YandexUnavailable,
     YandexRateLimited,
+    YandexTrackUnavailable,
     YandexConflict,
+    PlaybackDevice,
     YoutubeConfiguration,
     YoutubeDisconnected,
     YoutubeUnavailable,
@@ -143,6 +146,7 @@ pub struct Client {
     spotify: Mutex<Option<spotify::Provider>>,
     yandex: Mutex<Option<yandex::Provider>>,
     youtube: Mutex<Option<youtube::Provider>>,
+    provider_cooldowns: Mutex<HashMap<player_library::Service, Instant>>,
 }
 
 impl Client {
@@ -181,6 +185,7 @@ impl Client {
             spotify: Mutex::new(None),
             yandex: Mutex::new(None),
             youtube: Mutex::new(None),
+            provider_cooldowns: Mutex::new(HashMap::new()),
         })
     }
 
@@ -269,6 +274,9 @@ impl Client {
             validate_status(response.status().as_u16())?;
         }
 
+        if let Ok(mut cooldowns) = self.provider_cooldowns.lock() {
+            cooldowns.clear();
+        }
         Ok(())
     }
 
@@ -317,6 +325,9 @@ impl Client {
             self.vault
                 .clear()
                 .map_err(|_| ClientError::SessionStorage)?;
+        }
+        if let Ok(mut cooldowns) = self.provider_cooldowns.lock() {
+            cooldowns.clear();
         }
         Ok(())
     }
@@ -626,6 +637,9 @@ impl Client {
             }
             Service::YouTube => *self.youtube.lock().map_err(|_| ClientError::Unexpected)? = None,
         }
+        if let Ok(mut cooldowns) = self.provider_cooldowns.lock() {
+            cooldowns.clear();
+        }
         Ok(())
     }
 
@@ -646,6 +660,9 @@ impl Client {
 
     fn clear_retry(&self) -> Result<(), ClientError> {
         *self.retry.lock().map_err(|_| ClientError::Unexpected)? = None;
+        if let Ok(mut cooldowns) = self.provider_cooldowns.lock() {
+            cooldowns.clear();
+        }
         Ok(())
     }
 

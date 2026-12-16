@@ -272,6 +272,15 @@
         <button id="yandex-reload" class="secondary" type="button" hidden>Импортировать лайки</button>
         <button id="yandex-disconnect" class="secondary" type="button" hidden>Отключить</button>
       </div>
+      <div id="yandex-token-box" class="server-panel auth-inline-box" hidden>
+        <p class="field-hint">Подтверди вход в открывшемся браузере, скопируй адрес страницы <code>music.yandex.ru/#access_token=...</code> из адресной строки и вставь сюда:</p>
+        <label>Адрес или токен
+          <input id="yandex-token-input" type="password" autocomplete="off" spellcheck="false" placeholder="https://music.yandex.ru/#access_token=..." maxlength="8192">
+        </label>
+        <div class="server-actions">
+          <button id="yandex-token-submit" class="primary compact" type="button">Завершить вход и импортировать</button>
+        </div>
+      </div>
       <details id="yandex-config" class="provider-config">
         <summary>Расширенные настройки</summary>
         <div class="server-panel">
@@ -303,18 +312,18 @@
         <button id="youtube-reload" class="secondary" type="button" hidden>Импортировать лайки</button>
         <button id="youtube-disconnect" class="secondary" type="button" hidden>Отключить</button>
       </div>
+      <div id="youtube-cookie-box" class="server-panel auth-inline-box" hidden>
+        <p class="field-hint">Войди в YouTube Music в открывшемся браузере. Открой DevTools (F12) → Сеть (Network), выбери любой запрос к <code>music.youtube.com</code>, скопируй заголовок <code>Cookie</code> (или «Copy as cURL») и вставь ниже:</p>
+        <label>Cookie или Copy as cURL
+          <input id="youtube-cookies-input" type="password" autocomplete="off" spellcheck="false" placeholder="Cookie: SAPISID=... или Copy as cURL" maxlength="65536">
+        </label>
+        <div class="server-actions">
+          <button id="youtube-cookies-save" class="primary compact" type="button">Подключить и импортировать</button>
+        </div>
+      </div>
       <details id="youtube-config" class="provider-config">
         <summary>Расширенные настройки</summary>
         <div class="server-panel">
-          <div id="youtube-cookie-box" class="server-panel">
-            <p class="field-hint">Резервный вход: если встроенное окно Google недоступно, вставь строку Cookie со страницы music.youtube.com.</p>
-            <label>Cookie
-              <input id="youtube-cookies-input" type="password" autocomplete="off" spellcheck="false" placeholder="SAPISID=...; SID=..." maxlength="32768">
-            </label>
-            <div class="server-actions">
-              <button id="youtube-cookies-save" class="secondary compact" type="button">Войти по cookies</button>
-            </div>
-          </div>
           <p class="field-hint">Необязательно: OAuth-клиент Google (YouTube Data API v3).</p>
           <label>Client ID
             <input id="youtube-client-id" autocomplete="off" spellcheck="false" placeholder="...apps.googleusercontent.com" maxlength="256">

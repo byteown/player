@@ -29,11 +29,14 @@ const errors = {
   spotify_disconnected: "Spotify не подключён или авторизация прервана.",
   spotify_unavailable: "Не удалось связаться со Spotify или прочитать библиотеку.",
   spotify_rate_limited: "Spotify временно ограничил запросы. Повтори позже.",
+  spotify_import_rate_limited: "Вход выполнен, но Spotify временно ограничил общий Client ID для Web API. Повтори импорт позже или укажи свой Client ID в «Расширенных настройках».",
   yandex_configuration: "Укажи корректный Client ID (и при необходимости Client Secret) Яндекс Музыки в настройках подключения.",
   yandex_disconnected: "Яндекс Музыка не подключена или авторизация прервана.",
   yandex_unavailable: "Не удалось связаться с Яндекс Музыкой или прочитать библиотеку.",
   yandex_rate_limited: "Яндекс Музыка временно ограничила запросы. Повтори позже.",
+  yandex_track_unavailable: "Этот трек недоступен в Яндекс Музыке для текущего аккаунта.",
   yandex_conflict: "Библиотека изменилась во время импорта. Обнови её и попробуй снова.",
+  playback_device: "Не удалось открыть устройство вывода звука.",
   spotify_conflict: "Библиотека изменилась во время импорта. Обнови её и попробуй снова.",
   youtube_configuration: "Настрой OAuth-клиент Google или сбрось к встроенному входу.",
   youtube_disconnected: "YouTube Music не подключён или вход отменён.",
@@ -188,6 +191,8 @@ function showSignin(text = "", createAccount = false, fromGuest = false) {
   if (addDialog.open) addDialog.close();
   if (settingsDialog.open) settingsDialog.close();
   if (connectionsDialog.open) connectionsDialog.close();
+  clearTimeout(initialProviderSyncTimer);
+  initialProviderSyncTimer = null;
   $("workspace").hidden = true;
   $("signin").hidden = false;
   indexPanelTracks();
@@ -253,6 +258,8 @@ function showLibrary(login, newLibrary, local = false) {
   message("library-message");
   setLibrary(newLibrary);
   void restoreQueue(local ? null : login);
+  clearTimeout(initialProviderSyncTimer);
+  initialProviderSyncTimer = local ? null : setTimeout(() => { void syncProviders(); }, 5_000);
   $("search").focus();
 }
 
@@ -489,16 +496,21 @@ function bindConnection(prefix, label) {
   const youtubeCookiesInput = prefix === "youtube" ? $("youtube-cookies-input") : null;
   const youtubeCookiesSave = prefix === "youtube" ? $("youtube-cookies-save") : null;
   const youtubeCookieBox = prefix === "youtube" ? $("youtube-cookie-box") : null;
+  const yandexTokenInput = prefix === "yandex" ? $("yandex-token-input") : null;
+  const yandexTokenSubmit = prefix === "yandex" ? $("yandex-token-submit") : null;
+  const yandexTokenBox = prefix === "yandex" ? $("yandex-token-box") : null;
   let envLocked = false;
-  let authMode = "";
 
   function applyStatus(status) {
     envLocked = Boolean(status.env_locked);
-    authMode = status.auth_mode || "";
     const usingDefault = Boolean(status.using_default);
     connect.hidden = status.connected;
     reload.hidden = !status.connected;
     disconnect.hidden = !(status.account || status.connected);
+    if (status.connected) {
+      if (youtubeCookieBox) youtubeCookieBox.hidden = true;
+      if (yandexTokenBox) yandexTokenBox.hidden = true;
+    }
     if (status.account) {
       const time = status.account.last_sync_at;
       const detail = time
@@ -527,7 +539,8 @@ function bindConnection(prefix, label) {
         ? "Сохранён в защищённом хранилище"
         : (prefix === "youtube" ? "Обязательно для OAuth" : "Необязательно");
     }
-    if (youtubeCookieBox) youtubeCookieBox.hidden = !usingDefault;
+    if (youtubeCookieBox && (!usingDefault || status.connected)) youtubeCookieBox.hidden = true;
+    if (yandexTokenBox && (!usingDefault || status.connected)) yandexTokenBox.hidden = true;
     saveConfigBtn.disabled = envLocked;
     clearConfigBtn.disabled = envLocked;
     clearConfigBtn.hidden = envLocked || usingDefault;
@@ -545,12 +558,13 @@ function bindConnection(prefix, label) {
     busy = true;
     const buttons = [connect, reload, disconnect, saveConfigBtn, clearConfigBtn];
     if (youtubeCookiesSave) buttons.push(youtubeCookiesSave);
+    if (yandexTokenSubmit) buttons.push(yandexTokenSubmit);
     for (const button of buttons) button.disabled = true;
     statusText.textContent = "Проверяем подключение…";
     message(errorId);
     try {
-      await action();
-      if (connectionsDialog.open) await update();
+      const outcome = await action();
+      if (connectionsDialog.open && outcome !== "manual") await update();
     } catch (error) {
       statusText.textContent = "Не удалось обновить состояние подключения.";
       if (error !== "signed_out" && connectionsDialog.open) {
@@ -562,6 +576,7 @@ function bindConnection(prefix, label) {
       busy = false;
       for (const button of [connect, reload, disconnect]) button.disabled = false;
       if (youtubeCookiesSave) youtubeCookiesSave.disabled = false;
+      if (yandexTokenSubmit) yandexTokenSubmit.disabled = false;
       saveConfigBtn.disabled = envLocked;
       clearConfigBtn.disabled = envLocked;
     }
@@ -569,7 +584,14 @@ function bindConnection(prefix, label) {
 
   async function importLikes() {
     statusText.textContent = "Импортируем лайки…";
-    await invoke(prefix + "_import");
+    try {
+      await invoke(prefix + "_import");
+    } catch (error) {
+      if (prefix === "spotify" && error === "spotify_rate_limited") {
+        throw "spotify_import_rate_limited";
+      }
+      throw error;
+    }
     await refresh(true);
   }
 
@@ -577,6 +599,9 @@ function bindConnection(prefix, label) {
     generation++;
     if (clientSecretInput) clientSecretInput.value = "";
     if (youtubeCookiesInput) youtubeCookiesInput.value = "";
+    if (youtubeCookieBox) youtubeCookieBox.hidden = true;
+    if (yandexTokenInput) yandexTokenInput.value = "";
+    if (yandexTokenBox) yandexTokenBox.hidden = true;
     invoke(prefix + "_cancel").catch(() => {});
   });
 
@@ -585,8 +610,33 @@ function bindConnection(prefix, label) {
       const cookies = youtubeCookiesInput.value;
       youtubeCookiesInput.value = "";
       await invoke("youtube_connect_cookies", { cookies });
+      if (youtubeCookieBox) youtubeCookieBox.hidden = true;
+      await update();
       await importLikes();
     }));
+    youtubeCookiesInput.addEventListener("keydown", (event) => {
+      if (event.key === "Enter") {
+        event.preventDefault();
+        youtubeCookiesSave.click();
+      }
+    });
+  }
+
+  if (yandexTokenSubmit && yandexTokenInput) {
+    yandexTokenSubmit.addEventListener("click", () => run(async () => {
+      const input = yandexTokenInput.value;
+      yandexTokenInput.value = "";
+      await invoke("yandex_connect_token", { input });
+      if (yandexTokenBox) yandexTokenBox.hidden = true;
+      await update();
+      await importLikes();
+    }));
+    yandexTokenInput.addEventListener("keydown", (event) => {
+      if (event.key === "Enter") {
+        event.preventDefault();
+        yandexTokenSubmit.click();
+      }
+    });
   }
 
   saveConfigBtn.addEventListener("click", () => run(async () => {
@@ -608,18 +658,27 @@ function bindConnection(prefix, label) {
 
   connect.addEventListener("click", () => run(async () => {
     const attempt = ++generation;
-    const userCode = await invoke(prefix + "_begin");
-    if (typeof userCode === "string") {
-      statusText.textContent = "Введи код " + userCode + " на открытой странице.";
-    } else if (authMode === "webview_yandex") {
-      statusText.textContent = "Войди в аккаунт Яндекс в открывшемся окне…";
-    } else if (authMode === "webview_ytmusic") {
-      statusText.textContent = "Войди в аккаунт Google / YouTube Music в открывшемся окне…";
+    const begin = await invoke(prefix + "_begin");
+    if (prefix === "yandex" && begin?.mode === "browser_token") {
+      if (yandexTokenBox) yandexTokenBox.hidden = false;
+      statusText.textContent = "Заверши вход в браузере и вставь адрес открывшейся страницы ниже.";
+      yandexTokenInput?.focus();
+      return "manual";
+    }
+    if (prefix === "youtube" && begin?.mode === "browser_cookies") {
+      if (youtubeCookieBox) youtubeCookieBox.hidden = false;
+      statusText.textContent = "Войди в YouTube Music в браузере и вставь Cookie (или Copy as cURL) ниже для импорта.";
+      youtubeCookiesInput?.focus();
+      return "manual";
+    }
+    if (begin?.mode === "device" && begin.user_code) {
+      statusText.textContent = "Введи код " + begin.user_code + " на открытой странице.";
     } else {
-      statusText.textContent = "Заверши вход в " + label + " в открывшемся окне браузера…";
+      statusText.textContent = "Заверши вход в " + label + " в открывшемся браузере…";
     }
     while (attempt === generation && connectionsDialog.open) {
       if (await invoke(prefix + "_finish")) {
+        if (connectionsDialog.open) await update();
         await importLikes();
         return;
       }
@@ -723,9 +782,31 @@ addForm.addEventListener("submit", async (event) => {
 });
 
 window.addEventListener("focus", () => refresh());
+let syncingProviders = false;
+let initialProviderSyncTimer = null;
+const providerSyncIntervalMs = 60_000;
+
+async function syncProviders() {
+  if (!library || guestMode || document.hidden || syncingProviders || connectionsDialog.open) return;
+  syncingProviders = true;
+  try {
+    const report = await invoke("sync_providers");
+    if (report?.changed && library && !guestMode && !busy) {
+      await refresh(false);
+    }
+  } catch (error) {
+    if (error === "signed_out") showSignin(errors.signed_out);
+  } finally {
+    syncingProviders = false;
+  }
+}
+
 setInterval(() => {
   if (!document.hidden && !guestMode) refresh();
 }, 12_000);
+setInterval(() => {
+  void syncProviders();
+}, providerSyncIntervalMs);
 
 async function restoreStartup() {
   await loadServerConfig();

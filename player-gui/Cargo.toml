@@ -9,6 +9,7 @@ name = "player_gui_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [features]
+default = ["spotify-playback", "yandex-playback"]
 custom-protocol = ["tauri/custom-protocol"]
 spotify-playback = ["player-services/spotify-playback"]
 yandex-playback = ["player-services/yandex-playback"]

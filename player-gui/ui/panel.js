@@ -85,7 +85,7 @@ function updatePanel() {
   $("panel-queue").hidden = !library;
   const muteButton = $("local-mute");
   if (muteButton) {
-    const vol = snapshot?.volume ?? localVolume.valueAsNumber;
+    const vol = Number.isFinite(snapshot?.volume) ? snapshot.volume : queueVolume;
     const muted = Number.isFinite(vol) && vol <= 0;
     muteButton.disabled = localVolume.disabled;
     setButtonIcon(muteButton, muted ? "mute" : "volume");
@@ -105,8 +105,8 @@ function updatePanel() {
   }
 }
 function toggleMute() {
-  if (!localPlayback?.title || localVolume.disabled) return;
-  const current = localPlayback.volume ?? localVolume.valueAsNumber;
+  if (localVolume.disabled) return;
+  const current = Number.isFinite(localPlayback?.volume) ? localPlayback.volume : queueVolume;
   const value = current > 0 ? 0 : (savedVolume > 0 ? savedVolume : 1);
   if (current > 0) savedVolume = current;
   void controlPlayback("volume", { value });
@@ -157,6 +157,9 @@ window.addEventListener("keydown",event=>{
   } else if (event.altKey && !event.ctrlKey && !event.metaKey && event.code==="ArrowRight" && !$("local-next").disabled) {
     event.preventDefault();
     void controlPlayback("next");
+  } else if (!event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey && event.code==="KeyM" && !event.repeat && !localVolume.disabled) {
+    event.preventDefault();
+    toggleMute();
   } else if (!event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey && localPlayback?.title) {
     if ((event.code==="ArrowLeft" || event.code==="ArrowRight") && !localSeek.disabled) {
       event.preventDefault();
@@ -165,9 +168,6 @@ window.addEventListener("keydown",event=>{
       const delta = event.code==="ArrowRight" ? 5 : -5;
       const seconds = Math.max(0, Math.min(max, base + delta));
       void controlPlayback("seek", { seconds });
-    } else if (event.code==="KeyM" && !event.repeat && !localVolume.disabled) {
-      event.preventDefault();
-      toggleMute();
     }
   }
 });

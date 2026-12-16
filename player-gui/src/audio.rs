@@ -380,7 +380,7 @@ impl LocalPlayback {
             return Snapshot {
                 title: Some(service.title.clone()),
                 source: service.service.as_str(),
-                seekable: service.service == Service::Spotify,
+                seekable: matches!(service.service, Service::Spotify | Service::YandexMusic),
                 state: state_label(service.state),
                 paused: service.state == PlayerState::Paused,
                 finished: matches!(

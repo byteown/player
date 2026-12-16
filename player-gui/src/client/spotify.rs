@@ -89,7 +89,10 @@ impl Client {
     pub fn spotify_finish(&self) -> Result<bool, ClientError> {
         self.with_spotify(|_, _, adapter| {
             match adapter.finish_connect(Duration::from_millis(100)) {
-                Ok(_) => Ok(true),
+                Ok(_) => {
+                    self.clear_provider_cooldown(Service::Spotify);
+                    Ok(true)
+                }
                 Err(Error::PendingAuthorization) => Ok(false),
                 Err(error) => Err(provider_error(error)),
             }
@@ -97,6 +100,7 @@ impl Client {
     }
 
     pub fn spotify_import(&self) -> Result<(), ClientError> {
+        self.clear_provider_cooldown(Service::Spotify);
         self.with_spotify(|session, _, adapter| {
             self.import_provider(
                 session,
@@ -104,6 +108,24 @@ impl Client {
                 provider_error,
                 ClientError::SpotifyConflict,
             )
+            .map(|_| ())
+        })
+    }
+
+    pub(super) fn try_sync_spotify(&self) -> Result<Option<bool>, ClientError> {
+        self.with_spotify(|session, _, adapter| {
+            match adapter.restore() {
+                Ok(Some(_)) => {}
+                Ok(None) | Err(Error::AuthorizationRequired) => return Ok(None),
+                Err(error) => return Err(provider_error(error)),
+            }
+            self.import_provider(
+                session,
+                adapter,
+                provider_error,
+                ClientError::SpotifyConflict,
+            )
+            .map(Some)
         })
     }
     pub fn spotify_disconnect(&self) -> Result<(), ClientError> {

@@ -72,6 +72,19 @@ dialog::backdrop { background: #06060cbf; }
 #connections-dialog .dialog-copy { margin: 6px 0 0; font-size: 13px; }
 #connections-dialog .features { font-size: 12px; color: var(--accent); margin: 0; }
 .provider-card .dialog-actions { justify-content: flex-start; margin-top: 12px; }
+.provider-card .auth-inline-box {
+  margin-top: 12px;
+  padding: 12px;
+  border: 1px solid #2b2b3d;
+  border-radius: 10px;
+  background: #1a1a25;
+}
+.provider-card .auth-inline-box[hidden] { display: none; }
+.provider-card .auth-inline-box code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+  color: #e4dfff;
+}
 .provider-card .provider-config { margin-top: 12px; padding-top: 8px; border-top: 1px solid #252534; }
 #track-options { width: min(92vw,360px); }
 #track-options .option { width: 100%; text-align: left; }

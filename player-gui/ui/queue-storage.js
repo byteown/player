@@ -30,6 +30,9 @@ async function restoreQueue(login) {
       resumeEntry = queue.current;
       resumePosition = queuePosition = saved.position;
       queueVolume = saved.volume;
+      if (!localPlayback?.title && Number.isFinite(saved.volume)) {
+        void controlPlayback("volume", { value: saved.volume });
+      }
       drawQueue();
     }
     owner.ready = true;

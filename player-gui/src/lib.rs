@@ -1,5 +1,4 @@
 mod audio;
-mod auth_window;
 mod client;
 mod guest;
 mod links;
@@ -231,6 +230,13 @@ async fn spotify_disconnect(server: State<'_, Arc<ServerManager>>) -> Result<(),
     request_client(server, Client::spotify_disconnect).await
 }
 
+#[derive(serde::Serialize)]
+#[serde(tag = "mode", rename_all = "snake_case")]
+enum YoutubeBeginResponse {
+    BrowserCookies,
+    Oauth,
+}
+
 #[tauri::command]
 async fn youtube_status(
     server: State<'_, Arc<ServerManager>>,
@@ -242,53 +248,34 @@ async fn youtube_status(
 async fn youtube_begin(
     app: AppHandle,
     server: State<'_, Arc<ServerManager>>,
-    auth_windows: State<'_, Arc<auth_window::AuthWindowManager>>,
-) -> Result<(), ClientError> {
+) -> Result<YoutubeBeginResponse, ClientError> {
     match request_client(server.clone(), Client::youtube_begin).await? {
-        client::YoutubeBegin::Window => {
-            auth_windows.cancel_youtube(&app);
-            auth_windows.open_youtube_login(&app)
+        client::YoutubeBegin::BrowserCookies(url) => {
+            if app.opener().open_url(url.as_str(), None::<&str>).is_err() {
+                return Err(ClientError::YoutubeUnavailable);
+            }
+            Ok(YoutubeBeginResponse::BrowserCookies)
         }
-        client::YoutubeBegin::Browser(url) => {
+        client::YoutubeBegin::BrowserOAuth(url) => {
             if app.opener().open_url(url.as_str(), None::<&str>).is_err() {
                 let _ = request_client(server, Client::youtube_cancel).await;
                 return Err(ClientError::YoutubeUnavailable);
             }
-            Ok(())
+            Ok(YoutubeBeginResponse::Oauth)
         }
     }
 }
 
 #[tauri::command]
-async fn youtube_finish(
-    app: AppHandle,
-    server: State<'_, Arc<ServerManager>>,
-    auth_windows: State<'_, Arc<auth_window::AuthWindowManager>>,
-) -> Result<bool, ClientError> {
-    if let Some(outcome) = auth_windows.poll_youtube(&app) {
-        return match outcome {
-            auth_window::YoutubeAuthOutcome::Pending => Ok(false),
-            auth_window::YoutubeAuthOutcome::Cancelled => Err(ClientError::YoutubeDisconnected),
-            auth_window::YoutubeAuthOutcome::Cookies(cookies) => {
-                request_client(server, move |client| {
-                    client.youtube_complete_cookies(cookies)
-                })
-                .await?;
-                Ok(true)
-            }
-        };
-    }
+async fn youtube_finish(server: State<'_, Arc<ServerManager>>) -> Result<bool, ClientError> {
     request_client(server, Client::youtube_finish).await
 }
 
 #[tauri::command]
 async fn youtube_connect_cookies(
-    app: AppHandle,
     server: State<'_, Arc<ServerManager>>,
-    auth_windows: State<'_, Arc<auth_window::AuthWindowManager>>,
     cookies: String,
 ) -> Result<(), ClientError> {
-    auth_windows.cancel_youtube(&app);
     request_client(server, move |client| {
         client.youtube_complete_cookies(cookies)
     })
@@ -296,12 +283,7 @@ async fn youtube_connect_cookies(
 }
 
 #[tauri::command]
-async fn youtube_cancel(
-    app: AppHandle,
-    server: State<'_, Arc<ServerManager>>,
-    auth_windows: State<'_, Arc<auth_window::AuthWindowManager>>,
-) -> Result<(), ClientError> {
-    auth_windows.cancel_youtube(&app);
+async fn youtube_cancel(server: State<'_, Arc<ServerManager>>) -> Result<(), ClientError> {
     request_client(server, Client::youtube_cancel).await
 }
 
@@ -313,6 +295,13 @@ async fn youtube_import(server: State<'_, Arc<ServerManager>>) -> Result<(), Cli
 #[tauri::command]
 async fn youtube_disconnect(server: State<'_, Arc<ServerManager>>) -> Result<(), ClientError> {
     request_client(server, Client::youtube_disconnect).await
+}
+
+#[tauri::command]
+async fn sync_providers(
+    server: State<'_, Arc<ServerManager>>,
+) -> Result<client::ProviderSyncReport, ClientError> {
+    request_client(server, Client::sync_connected_providers).await
 }
 
 #[tauri::command]
@@ -376,6 +365,13 @@ async fn play_spotify(
     }
 }
 
+#[derive(serde::Serialize)]
+#[serde(tag = "mode", rename_all = "snake_case")]
+enum YandexBeginResponse {
+    BrowserToken,
+    Device { user_code: String },
+}
+
 #[tauri::command]
 async fn yandex_status(
     server: State<'_, Arc<ServerManager>>,
@@ -387,56 +383,39 @@ async fn yandex_status(
 async fn yandex_begin(
     app: AppHandle,
     server: State<'_, Arc<ServerManager>>,
-    auth_windows: State<'_, Arc<auth_window::AuthWindowManager>>,
-) -> Result<Option<String>, ClientError> {
+) -> Result<YandexBeginResponse, ClientError> {
     match request_client(server.clone(), Client::yandex_begin).await? {
-        client::YandexBegin::Window(url) => {
-            auth_windows.cancel_yandex(&app);
-            auth_windows.open_yandex_login(&app, url)?;
-            Ok(None)
+        client::YandexBegin::BrowserToken(url) => {
+            if app.opener().open_url(url.as_str(), None::<&str>).is_err() {
+                return Err(ClientError::YandexUnavailable);
+            }
+            Ok(YandexBeginResponse::BrowserToken)
         }
         client::YandexBegin::Device { url, user_code } => {
             if app.opener().open_url(url.as_str(), None::<&str>).is_err() {
                 let _ = request_client(server, Client::yandex_cancel).await;
                 return Err(ClientError::YandexUnavailable);
             }
-            Ok(Some(user_code))
+            Ok(YandexBeginResponse::Device { user_code })
         }
     }
 }
 
 #[tauri::command]
-async fn yandex_finish(
-    app: AppHandle,
+async fn yandex_connect_token(
     server: State<'_, Arc<ServerManager>>,
-    auth_windows: State<'_, Arc<auth_window::AuthWindowManager>>,
-) -> Result<bool, ClientError> {
-    if let Some(outcome) = auth_windows.poll_yandex(&app) {
-        return match outcome {
-            auth_window::YandexAuthOutcome::Pending => Ok(false),
-            auth_window::YandexAuthOutcome::Cancelled => Err(ClientError::YandexDisconnected),
-            auth_window::YandexAuthOutcome::Token {
-                access_token,
-                expires_in,
-            } => {
-                request_client(server, move |client| {
-                    client.yandex_complete_token(access_token, expires_in)
-                })
-                .await?;
-                Ok(true)
-            }
-        };
-    }
+    input: String,
+) -> Result<(), ClientError> {
+    request_client(server, move |client| client.yandex_complete_input(input)).await
+}
+
+#[tauri::command]
+async fn yandex_finish(server: State<'_, Arc<ServerManager>>) -> Result<bool, ClientError> {
     request_client(server, Client::yandex_finish).await
 }
 
 #[tauri::command]
-async fn yandex_cancel(
-    app: AppHandle,
-    server: State<'_, Arc<ServerManager>>,
-    auth_windows: State<'_, Arc<auth_window::AuthWindowManager>>,
-) -> Result<(), ClientError> {
-    auth_windows.cancel_yandex(&app);
+async fn yandex_cancel(server: State<'_, Arc<ServerManager>>) -> Result<(), ClientError> {
     request_client(server, Client::yandex_cancel).await
 }
 
@@ -461,19 +440,25 @@ async fn play_yandex(
     server: State<'_, Arc<ServerManager>>,
     track_id: String,
     title: String,
+    position: Option<f64>,
 ) -> Result<audio::Snapshot, &'static str> {
     #[cfg(feature = "yandex-playback")]
     {
+        let position = std::time::Duration::try_from_secs_f64(position.unwrap_or(0.0))
+            .map_err(|_| "Некорректная позиция.")?;
         let client = server.client();
         player
             .open_service(
                 player_library::Service::YandexMusic,
                 title,
                 Box::new(move || {
-                    client.yandex_play(&track_id).map_err(|error| match error {
+                    client.yandex_play(&track_id, position).map_err(|error| match error {
                         ClientError::YandexConfiguration | ClientError::YandexDisconnected =>
                             "Подключи аккаунт Яндекс Музыки в настройках Player.",
                         ClientError::YandexRateLimited => "Яндекс Музыка временно ограничила запросы.",
+                        ClientError::YandexTrackUnavailable =>
+                            "Этот трек недоступен в Яндекс Музыке для текущего аккаунта.",
+                        ClientError::PlaybackDevice => "Не удалось открыть устройство вывода звука.",
                         _ => "Не удалось запустить трек Яндекс Музыки. Проверь подписку и доступность записи.",
                     })
                 }),
@@ -482,20 +467,16 @@ async fn play_yandex(
     }
     #[cfg(not(feature = "yandex-playback"))]
     {
-        let _ = (player, server, track_id, title);
+        let _ = (player, server, track_id, title, position);
         Err("В этой сборке встроенный плеер Яндекс Музыки недоступен.")
     }
 }
 
 #[tauri::command]
 async fn sign_out(
-    app: AppHandle,
     server: State<'_, Arc<ServerManager>>,
-    auth_windows: State<'_, Arc<auth_window::AuthWindowManager>>,
     audio: State<'_, audio::Playback>,
 ) -> Result<(), ClientError> {
-    auth_windows.cancel_yandex(&app);
-    auth_windows.cancel_youtube(&app);
     let _ = audio.close_service().await;
     request_client(server, Client::sign_out).await
 }
@@ -686,7 +667,6 @@ pub fn run() {
             };
             let server_config_path = data_dir.join("server.json");
             app.manage(Arc::new(ServerManager::new(server_config_path, account_db)));
-            app.manage(Arc::new(auth_window::AuthWindowManager::default()));
             youtube_frame::setup(app);
             #[cfg(any(windows, target_os = "linux", all(test, target_os = "macos")))]
             app.manage(media_keys::MediaKeys::default());
@@ -716,12 +696,14 @@ pub fn run() {
             youtube_cancel,
             youtube_import,
             youtube_disconnect,
+            sync_providers,
             save_provider_config,
             clear_provider_config,
             spotify_embedded_available,
             play_spotify,
             yandex_status,
             yandex_begin,
+            yandex_connect_token,
             yandex_finish,
             yandex_cancel,
             yandex_import,

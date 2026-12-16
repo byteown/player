@@ -22,8 +22,8 @@ pub(super) struct Provider {
 }
 
 pub enum YoutubeBegin {
-    Window,
-    Browser(url::Url),
+    BrowserCookies(url::Url),
+    BrowserOAuth(url::Url),
 }
 
 impl Client {
@@ -83,7 +83,7 @@ impl Client {
     pub fn youtube_status(&self) -> Result<ConnectionStatus, ClientError> {
         self.with_youtube(|session, creds, adapter| match adapter {
             Adapter::Music(ytm) => {
-                self.provider_status(session, ytm, creds, "webview_ytmusic", provider_error)
+                self.provider_status(session, ytm, creds, "browser_cookies", provider_error)
             }
             Adapter::DataApi(yt) => {
                 self.provider_status(session, yt, creds, "oauth_google", provider_error)
@@ -93,9 +93,11 @@ impl Client {
 
     pub fn youtube_begin(&self) -> Result<YoutubeBegin, ClientError> {
         self.with_youtube(|_, _, adapter| match adapter {
-            Adapter::Music(_) => Ok(YoutubeBegin::Window),
+            Adapter::Music(_) => Ok(YoutubeBegin::BrowserCookies(
+                url::Url::parse("https://music.youtube.com").expect("fixed YouTube Music URL"),
+            )),
             Adapter::DataApi(yt) => match yt.begin_connect().map_err(provider_error)? {
-                Authorization::Browser { url } => Ok(YoutubeBegin::Browser(url)),
+                Authorization::Browser { url } => Ok(YoutubeBegin::BrowserOAuth(url)),
                 _ => Err(ClientError::YoutubeUnavailable),
             },
         })
@@ -105,7 +107,7 @@ impl Client {
         self.with_youtube(|_, _, adapter| match adapter {
             Adapter::Music(ytm) => ytm
                 .connect_with_cookies(&cookie_header)
-                .map(|_| ())
+                .map(|_| self.clear_provider_cooldown(Service::YouTube))
                 .map_err(provider_error),
             Adapter::DataApi(_) => Err(ClientError::YoutubeConfiguration),
         })
@@ -124,7 +126,10 @@ impl Client {
         self.with_youtube(|_, _, adapter| match adapter {
             Adapter::Music(_) => Ok(false),
             Adapter::DataApi(yt) => match yt.finish_connect(Duration::from_millis(100)) {
-                Ok(_) => Ok(true),
+                Ok(_) => {
+                    self.clear_provider_cooldown(Service::YouTube);
+                    Ok(true)
+                }
                 Err(Error::PendingAuthorization) => Ok(false),
                 Err(error) => Err(provider_error(error)),
             },
@@ -154,12 +159,36 @@ impl Client {
     }
 
     pub fn youtube_import(&self) -> Result<(), ClientError> {
+        self.clear_provider_cooldown(Service::YouTube);
+        self.with_youtube(|session, _, adapter| match adapter {
+            Adapter::Music(ytm) => self
+                .import_provider(session, ytm, provider_error, ClientError::YoutubeConflict)
+                .map(|_| ()),
+            Adapter::DataApi(yt) => self
+                .import_provider(session, yt, provider_error, ClientError::YoutubeConflict)
+                .map(|_| ()),
+        })
+    }
+
+    pub(super) fn try_sync_youtube(&self) -> Result<Option<bool>, ClientError> {
         self.with_youtube(|session, _, adapter| match adapter {
             Adapter::Music(ytm) => {
+                match ytm.restore() {
+                    Ok(Some(_)) => {}
+                    Ok(None) | Err(Error::AuthorizationRequired) => return Ok(None),
+                    Err(error) => return Err(provider_error(error)),
+                }
                 self.import_provider(session, ytm, provider_error, ClientError::YoutubeConflict)
+                    .map(Some)
             }
             Adapter::DataApi(yt) => {
+                match yt.restore() {
+                    Ok(Some(_)) => {}
+                    Ok(None) | Err(Error::AuthorizationRequired) => return Ok(None),
+                    Err(error) => return Err(provider_error(error)),
+                }
                 self.import_provider(session, yt, provider_error, ClientError::YoutubeConflict)
+                    .map(Some)
             }
         })
     }

@@ -15,7 +15,7 @@ pub(super) struct Provider {
 }
 
 pub enum YandexBegin {
-    Window(url::Url),
+    BrowserToken(url::Url),
     Device { url: url::Url, user_code: String },
 }
 
@@ -73,7 +73,7 @@ impl Client {
             let mode = if creds.is_some() {
                 "device"
             } else {
-                "webview_yandex"
+                "browser_token"
             };
             self.provider_status(session, adapter, creds, mode, provider_error)
         })
@@ -89,9 +89,15 @@ impl Client {
                     _ => Err(ClientError::YandexUnavailable),
                 }
             } else {
-                Ok(YandexBegin::Window(adapter.authorize_url()))
+                Ok(YandexBegin::BrowserToken(adapter.authorize_url()))
             }
         })
+    }
+
+    pub fn yandex_complete_input(&self, input: String) -> Result<(), ClientError> {
+        let (access_token, expires_in) =
+            player_services::yandex::parse_oauth_input(&input).map_err(provider_error)?;
+        self.yandex_complete_token(access_token, expires_in)
     }
 
     pub fn yandex_complete_token(
@@ -102,7 +108,7 @@ impl Client {
         self.with_yandex(|_, _, adapter| {
             adapter
                 .complete_token_login(&access_token, expires_in)
-                .map(|_| ())
+                .map(|_| self.clear_provider_cooldown(Service::YandexMusic))
                 .map_err(provider_error)
         })
     }
@@ -117,7 +123,10 @@ impl Client {
     pub fn yandex_finish(&self) -> Result<bool, ClientError> {
         self.with_yandex(
             |_, _, adapter| match adapter.finish_connect(Duration::ZERO) {
-                Ok(_) => Ok(true),
+                Ok(_) => {
+                    self.clear_provider_cooldown(Service::YandexMusic);
+                    Ok(true)
+                }
                 Err(Error::PendingAuthorization) => Ok(false),
                 Err(error) => Err(provider_error(error)),
             },
@@ -141,6 +150,7 @@ impl Client {
     }
 
     pub fn yandex_import(&self) -> Result<(), ClientError> {
+        self.clear_provider_cooldown(Service::YandexMusic);
         self.with_yandex(|session, _, adapter| {
             self.import_provider(
                 session,
@@ -148,6 +158,24 @@ impl Client {
                 provider_error,
                 ClientError::YandexConflict,
             )
+            .map(|_| ())
+        })
+    }
+
+    pub(super) fn try_sync_yandex(&self) -> Result<Option<bool>, ClientError> {
+        self.with_yandex(|session, _, adapter| {
+            match adapter.restore() {
+                Ok(Some(_)) => {}
+                Ok(None) | Err(Error::AuthorizationRequired) => return Ok(None),
+                Err(error) => return Err(provider_error(error)),
+            }
+            self.import_provider(
+                session,
+                adapter,
+                provider_error,
+                ClientError::YandexConflict,
+            )
+            .map(Some)
         })
     }
     pub fn yandex_disconnect(&self) -> Result<(), ClientError> {
@@ -160,6 +188,7 @@ impl Client {
     pub fn yandex_play(
         &self,
         id: &str,
+        position: Duration,
     ) -> Result<Box<dyn player_services::PlaybackSession>, ClientError> {
         self.with_yandex(|_, _, adapter| {
             use player_services::Playback;
@@ -173,7 +202,7 @@ impl Client {
                         service: Service::YandexMusic,
                         track_id: id.into(),
                     },
-                    Duration::ZERO,
+                    position,
                 )
                 .map_err(provider_error)
         })
@@ -184,6 +213,8 @@ fn provider_error(error: Error) -> ClientError {
     match error {
         Error::AuthorizationRequired | Error::Cancelled => ClientError::YandexDisconnected,
         Error::RateLimited { .. } => ClientError::YandexRateLimited,
+        Error::TrackUnavailable => ClientError::YandexTrackUnavailable,
+        Error::PlaybackDevice => ClientError::PlaybackDevice,
         _ => ClientError::YandexUnavailable,
     }
 }
