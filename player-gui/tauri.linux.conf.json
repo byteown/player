@@ -1,0 +1,17 @@
+{
+  "bundle": {
+    "active": true,
+    "targets": ["deb"],
+    "publisher": "ByteOwn",
+    "shortDescription": "Персональный музыкальный клиент",
+    "category": "Music",
+    "icon": ["icons/icon.png"],
+    "linux": {
+      "deb": {
+        "section": "sound",
+        "depends": ["libasound2t64 | libasound2", "libsecret-tools", "xdg-desktop-portal", "xdg-utils"],
+        "recommends": ["gnome-keyring", "xdg-desktop-portal-gtk"]
+      }
+    }
+  }
+}

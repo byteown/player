@@ -10,6 +10,7 @@ cargo run -p player-bin -- --open "https://music.yandex.ru/"
 ```
 
 - [Windows x64 installation and first launch](docs/windows.md)
+- [Linux DEB build and installation checks](docs/linux.md)
 - [Setup, commands and checks](docs/development.md)
 - [Account sync server and deployment](docs/server.md)
 - [Platform and service roadmap](docs/roadmap.md)

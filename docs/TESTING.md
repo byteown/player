@@ -175,3 +175,7 @@ node scripts/windows-smoke.mjs --release --gui=target/m12-app/player-gui.exe --o
 ## M13 · Сессии
 
 14 декабря 2026, Ubuntu 24.04 x86_64 в WSLg, Rust 1.100.1. Прошли `cargo build --workspace --locked` и 54 теста `cargo test --workspace --locked -- --include-ignored --test-threads=1` с отдельными HOME, XDG и сеансовой шиной dbus-run-session с временным gnome-keyring-daemon. Включены четыре проверки Secret Service, которые по умолчанию пропускаются вне изолированной среды. Проверены бинарная запись, замена, разделение областей, удаление, рестарт, истечение, 401 и потеря ответа. На Windows пройдены fmt, check, строгий Clippy и тесты с флагами обоих адаптеров.
+
+### M13 · Подготовка DEB
+
+16 декабря 2026, macOS arm64, Rust 1.100.1. Прошли fmt, check, строгий Clippy, 50 тестов и сборка workspace с lock-файлом, 16 тестов Node. Объединённая конфигурация Linux прошла проверку по JSON Schema Tauri 2. С подставными dpkg, dpkg-deb и desktop-file-validate скрипт принял фикстуру и отклонил отсутствие libsecret-tools и несовпадение бинарника. Реальные [сборка, распаковка и установка](linux.md) ожидают Ubuntu.
