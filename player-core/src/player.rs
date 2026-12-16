@@ -346,6 +346,8 @@ impl Player {
         self.duration = decoder.duration();
 
         self.decoder_done.store(false, Ordering::Relaxed);
+        // A reused output must not publish the previous track's final position.
+        self.position.store(0, Ordering::Relaxed);
         self.finished.store(false, Ordering::Relaxed);
 
         let _ = self.sender.send(DecoderCommand::Load(decoder));
@@ -355,13 +357,26 @@ impl Player {
 }
 
 fn default_output() -> Result<(Device, StreamConfig), LibError> {
-    let device = cpal::default_host()
+    let host = cpal::default_host();
+    let device = host
         .default_output_device()
         .ok_or(LibError::NoOutputDevice)?;
     let config = device
         .default_output_config()
         .map_err(LibError::NoDefaultOutputConfig)?;
-    Ok((device, config.into()))
+    let config: StreamConfig = config.into();
+    // Bound the sound server's prebuffer to two small periods. Hardware ALSA
+    // devices keep their negotiated defaults.
+    #[cfg(target_os = "linux")]
+    let config = if host.id() == cpal::HostId::PulseAudio {
+        StreamConfig {
+            buffer_size: cpal::BufferSize::Fixed(1024),
+            ..config
+        }
+    } else {
+        config
+    };
+    Ok((device, config))
 }
 
 fn can_map_channels(input: usize, output: usize) -> bool {

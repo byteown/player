@@ -2,7 +2,7 @@ use std::{
     path::{Path, PathBuf},
     sync::mpsc::{self, Receiver, RecvTimeoutError, Sender},
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use player_core::{LibError, PlaybackFailure, Player, Queue};
@@ -118,6 +118,9 @@ impl Playback {
 struct LocalPlayback {
     queue: Queue,
     player: Option<Player>,
+    // The WebView advances its own queue after receiving the finished snapshot.
+    // Keep only a drained Linux output across its close/open pair.
+    drained: Option<(Instant, Player)>,
     duration: Option<Duration>,
     finished: bool,
     volume: f32,
@@ -156,6 +159,7 @@ impl LocalPlayback {
         Self {
             queue: Queue::new(Vec::new()),
             player: None,
+            drained: None,
             duration: None,
             finished: false,
             volume: 1.0,
@@ -167,6 +171,7 @@ impl LocalPlayback {
     fn run(&mut self, receiver: Receiver<Request>) {
         loop {
             let request = if self.player.is_some()
+                || self.drained.is_some()
                 || self.service.as_ref().is_some_and(|p| p.session.is_some())
             {
                 match receiver.recv_timeout(Duration::from_millis(100)) {
@@ -180,6 +185,12 @@ impl LocalPlayback {
                     Err(_) => return,
                 }
             };
+
+            if self.drained.as_ref().is_some_and(|(ended, player)| {
+                ended.elapsed() >= Duration::from_secs(1) || player.failure().is_some()
+            }) {
+                self.drained = None;
+            }
 
             if let Some(request) = request {
                 match request.action {
@@ -291,7 +302,11 @@ impl LocalPlayback {
         if self.player.as_ref().is_some_and(Player::is_finished)
             && !self.load(self.queue.clone(), Direction::Next)
         {
-            self.player = None;
+            if cfg!(target_os = "linux") && self.message.is_none() {
+                self.drained = self.player.take().map(|player| (Instant::now(), player));
+            } else {
+                self.player = None;
+            }
             self.finished = true;
         }
     }
@@ -299,6 +314,17 @@ impl LocalPlayback {
     fn load(&mut self, mut queue: Queue, mut direction: Direction) -> bool {
         let mut skipped = None;
         while let Some(path) = direction.track(&mut queue) {
+            if let Some((_, mut player)) = self.drained.take() {
+                player.set_volume(self.volume);
+                if player.load(path).is_ok() {
+                    self.duration = player.duration();
+                    self.player = Some(player);
+                    self.queue = queue;
+                    self.finished = false;
+                    self.message = None;
+                    return true;
+                }
+            }
             match load_track(&mut self.player, path, self.volume) {
                 Ok(duration) => {
                     self.duration = duration;
@@ -382,6 +408,7 @@ impl LocalPlayback {
     fn open_service(&mut self, service: Service, title: String, start: StartService) {
         self.close_service();
         self.player = None;
+        self.drained = None;
         self.queue = Queue::new(Vec::new());
         self.message = None;
         self.finished = false;
