@@ -10,74 +10,60 @@
 cargo run --locked -p player-server -- serve
 ```
 
-Процесс слушает только loopback. По умолчанию адрес `127.0.0.1:8080`, файл базы `player-server.sqlite3` в рабочей директории. Параметры можно переопределить через `PLAYER_SERVER_ADDR` и `PLAYER_SERVER_DB`. Для создания аккаунта из консоли администратор может выполнить `cargo run --locked -p player-server -- create-user listener`. Команда запросит пароль дважды без отображения и должна использовать ту же базу.
+Процесс слушает только loopback. По умолчанию адрес `127.0.0.1:8080`, файл базы `player-server.sqlite3` в рабочей директории. Параметры настраиваются через переменные окружения:
+
+| Переменная | По умолчанию | Назначение |
+| --- | --- | --- |
+| `PLAYER_SERVER_ADDR` | `127.0.0.1:8080` | Адрес прослушивания (только loopback). |
+| `PLAYER_SERVER_DB` | `player-server.sqlite3` | Путь к SQLite-базе сервера. |
+| `PLAYER_SERVER_TRUST_PROXY` | `0` | Доверять заголовку `X-Real-IP` от локального обратного прокси (`1`/`true`). |
+| `PLAYER_SERVER_AUTH_RATE_PER_MIN` | `20` | Лимит запросов `POST /v1/accounts` и `POST /v1/session` с одного IP в минуту. |
+| `PLAYER_SERVER_API_RATE_PER_MIN` | `300` | Лимит остальных API-запросов (кроме `/health`) с одного IP в минуту. |
+| `PLAYER_SERVER_LOGIN_FAILURE_LIMIT` | `10` | Порог неудачных попыток входа на один логин до временной блокировки `429`. |
+| `PLAYER_SERVER_LOGIN_FAILURE_WINDOW_SECS` | `900` | Окно подсчёта неудачных попыток входа в секундах. |
+
+Для создания аккаунта из консоли администратор может выполнить `cargo run --locked -p player-server -- create-user listener`. Команда запросит пароль дважды без отображения и должна использовать ту же базу.
+
+## Эксплуатационные команды
+
+Бинарник `player-server` предоставляет подкоманды обслуживания базы и сессий (используют `PLAYER_SERVER_DB`) и выводит результат в JSON:
+
+- `player-server migrate` — применяет отложенные миграции SQLite и завершает WAL-журнал (`PRAGMA wal_checkpoint(TRUNCATE)`).
+- `player-server check` — открывает базу в режиме только чтения, проверяет `PRAGMA integrity_check`, `PRAGMA foreign_key_check`, версию схемы и возвращает сводные счётчики без персональных данных.
+- `player-server backup <dest>` — выполняет горячее резервное копирование работающей WAL-базы через `VACUUM INTO` во временный файл с правами `0600`, проверяет копию и атомарно публикует в `<dest>` без перезаписи существующего файла.
+- `player-server restore <backup> [--force]` — проверяет резервную копию до замены, при необходимости мигрирует старую схему в промежуточной копии, требует остановленного сервера и `--force` для замены существующей базы и очищает устаревшие файлы `-wal`/`-shm`.
+- `player-server prune` — удаляет истёкшие сессии и запускает `PRAGMA wal_checkpoint(PASSIVE); PRAGMA optimize;`.
+- `player-server revoke-sessions <login>` — немедленно отзывает все активные сессии указанного аккаунта.
+
+При `serve` сервер пишет структурированные JSONL-логи в `stderr` (метки времени UTC, `request_id`, метод, путь без строки запроса, статус, длительность и клиентский IP; пароли, токены, хеши и тела запросов не логируются), добавляет защитные заголовки (`Cache-Control: no-store`, `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, `X-Request-Id`), обрабатывает `SIGINT` и `SIGTERM` с корректным закрытием и checkpoint WAL, а `GET /health` проверяет доступность и версию схемы SQLite (`204` при норме, `503` при сбое).
 
 ## Развёртывание на выделенном Linux-сервере
 
-Соберите только сервер. Для Debian и Ubuntu нужны стабильный Rust и C-компилятор из `build-essential`. SQLite входит в сборку. Для внешнего доступа используйте домен с сертификатом HTTPS и обратный прокси.
+Готовые шаблоны лежат в каталоге [deploy/](../deploy): [юнит сервера](../deploy/player-server.service), [юнит резервного копирования](../deploy/player-server-backup.service), [таймер ежедневного бэкапа](../deploy/player-server-backup.timer) и [конфигурация Nginx](../deploy/nginx-player.conf). Соберите только сервер. Для Debian и Ubuntu нужны стабильный Rust и C-компилятор из `build-essential`. SQLite входит в сборку. Для внешнего доступа используйте домен с сертификатом HTTPS и обратный прокси.
 
 ```sh
 cargo build --release --locked -p player-server
 sudo install -m 0755 target/release/player-server /usr/local/bin/player-server
 sudo useradd --system --no-create-home --shell /usr/sbin/nologin player-sync
+sudo install -d -o player-sync -g player-sync -m 0700 /var/backups/player-sync
+sudo install -m 0644 deploy/player-server.service /etc/systemd/system/player-server.service
+sudo install -m 0644 deploy/player-server-backup.service /etc/systemd/system/player-server-backup.service
+sudo install -m 0644 deploy/player-server-backup.timer /etc/systemd/system/player-server-backup.timer
 ```
 
-Конфигурация `/etc/systemd/system/player-server.service` создаёт каталог для базы, запускает процесс от отдельного пользователя и останавливает его через SIGINT. [Документация systemd](https://www.freedesktop.org/software/systemd/man/latest/systemd.exec.html)
-
-```ini
-[Unit]
-Description=Player account sync
-After=network.target
-
-[Service]
-User=player-sync
-StateDirectory=player-sync
-StateDirectoryMode=0700
-WorkingDirectory=/var/lib/player-sync
-Environment=PLAYER_SERVER_DB=/var/lib/player-sync/player-server.sqlite3
-UMask=0077
-ExecStart=/usr/local/bin/player-server serve
-KillSignal=SIGINT
-Restart=on-failure
-NoNewPrivileges=true
-
-[Install]
-WantedBy=multi-user.target
-```
+Юнит [player-server.service](../deploy/player-server.service) перед запуском вызывает `player-server migrate`, включает `PLAYER_SERVER_TRUST_PROXY=1`, изолирует права процесса (`ProtectSystem=strict`, `NoNewPrivileges=true`, `UMask=0077`) и завершает сервер по `SIGTERM`.
 
 ```sh
 sudo systemctl daemon-reload
-sudo systemctl enable --now player-server
+sudo systemctl enable --now player-server player-server-backup.timer
 sudo -u player-sync env PLAYER_SERVER_DB=/var/lib/player-sync/player-server.sqlite3 \
   /usr/local/bin/player-server create-user listener
 curl -fsS -o /dev/null http://127.0.0.1:8080/health
 ```
 
-Пример конфигурации Nginx для размещения внутри `http {}`. Подставьте имя сервера и пути к выпущенным сертификатам. Запросы входа и регистрации используют общий лимит на каждый IP-адрес. [Документация Nginx](https://nginx.org/en/docs/http/ngx_http_limit_req_module.html)
+Конфигурация [deploy/nginx-player.conf](../deploy/nginx-player.conf) включает TLS 1.2/1.3, HSTS, редирект HTTP → HTTPS, передачу `X-Real-IP`, раздельные лимиты `player_auth` (10r/m) и `player_api` (300r/m), ограничение тела `2m` по умолчанию и увеличенный предел `64m` для `PUT /v2/imports`.
 
-```nginx
-limit_req_zone $binary_remote_addr zone=player_auth:10m rate=10r/m;
-
-server {
-    listen 443 ssl;
-    server_name music.example.com;
-    ssl_certificate /etc/letsencrypt/live/music.example.com/fullchain.pem;
-    ssl_certificate_key /etc/letsencrypt/live/music.example.com/privkey.pem;
-    client_max_body_size 2m;
-
-    location ~ ^/v1/(session|accounts)$ {
-        limit_req zone=player_auth burst=5 nodelay;
-        limit_req_status 429;
-        proxy_pass http://127.0.0.1:8080;
-    }
-
-    location / {
-        proxy_pass http://127.0.0.1:8080;
-    }
-}
-```
-
-Проверьте конфигурацию командой `sudo nginx -t`, примените через `sudo systemctl reload nginx` и проверьте `https://music.example.com/health`. Клиенты используют HTTPS-адрес. Для резервного копирования работающей базы используйте механизм резервного копирования SQLite. Перед обновлением сервера убедитесь, что резервная копия восстанавливается.
+Проверьте конфигурацию командой `sudo nginx -t`, примените через `sudo systemctl reload nginx` и проверьте `https://music.example.com/health`. Клиенты используют HTTPS-адрес. Перед обновлением бинарника создайте резервную копию работающей базы (`player-server backup`), проверьте её (`PLAYER_SERVER_DB=... player-server check`), при откате остановите сервис (`sudo systemctl stop player-server`) и восстановите базу (`player-server restore <backup> --force`).
 
 ## API клиента
 
@@ -128,4 +114,4 @@ server {
 
 ## Проверка
 
-`cargo test --locked -p player-server` проверяет регистрацию, конфликт при двух запросах с одним логином, вход, две независимые сессии одного аккаунта, одновременную запись, обновление после конфликта, удаление лайка, сохранение базы при переоткрытии и изоляцию аккаунтов. После развёртывания повторите проверку через HTTPS на ПК и телефоне с одним тестовым аккаунтом.
+`cargo test --locked -p player-server` проверяет регистрацию, конфликт при двух запросах с одним логином, вход, две независимые сессии одного аккаунта, одновременную запись, обновление после конфликта, удаление лайка, сохранение базы при переоткрытии, изоляцию аккаунтов, защитные заголовки, ограничение частоты запросов и блокировку после серии ошибок входа, онлайн-резервирование `VACUUM INTO`, проверку целостности, восстановление с очисткой WAL-файлов, очистку истёкших сессий и отзыв сессий. Сценарий `scripts/test-server-ops.sh` проверяет эти команды на собранном бинарнике вместе с `SIGTERM` и аудитом JSONL-логов на отсутствие секретов. После развёртывания повторите проверку через HTTPS на ПК и телефоне с одним тестовым аккаунтом.

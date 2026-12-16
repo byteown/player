@@ -1,0 +1,34 @@
+[Unit]
+Description=Player account sync
+After=network.target
+
+[Service]
+User=player-sync
+Group=player-sync
+StateDirectory=player-sync
+StateDirectoryMode=0700
+WorkingDirectory=/var/lib/player-sync
+Environment=PLAYER_SERVER_DB=/var/lib/player-sync/player-server.sqlite3
+Environment=PLAYER_SERVER_ADDR=127.0.0.1:8080
+Environment=PLAYER_SERVER_TRUST_PROXY=1
+UMask=0077
+ExecStartPre=/usr/local/bin/player-server migrate
+ExecStart=/usr/local/bin/player-server serve
+KillSignal=SIGTERM
+TimeoutStopSec=30
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_INET AF_INET6
+RestrictRealtime=true
+LockPersonality=true
+
+[Install]
+WantedBy=multi-user.target

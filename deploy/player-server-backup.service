@@ -1,0 +1,25 @@
+[Unit]
+Description=Player SQLite backup and expired session pruning
+After=player-server.service
+
+[Service]
+Type=oneshot
+User=player-sync
+Group=player-sync
+StateDirectory=player-sync
+WorkingDirectory=/var/lib/player-sync
+Environment=PLAYER_SERVER_DB=/var/lib/player-sync/player-server.sqlite3
+UMask=0077
+ExecStart=/bin/sh -eu -c 'dest=/var/backups/player-sync/player-server-$(date -u +%%Y%%m%%dT%%H%%M%%SZ).sqlite3 && /usr/local/bin/player-server backup "$dest" && /usr/local/bin/player-server prune && find /var/backups/player-sync -maxdepth 1 -name "player-server-*.sqlite3" -type f -mtime +14 -delete'
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/backups/player-sync
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictAddressFamilies=none
+RestrictRealtime=true
+LockPersonality=true
