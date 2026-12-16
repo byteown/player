@@ -1,4 +1,5 @@
 use super::{Client, ClientError, SavedSession, validate_status};
+use crate::provider_config::{AppCredentials, mask_client_id};
 use player_library::{ConnectionInfo, sync::ProviderImport};
 use player_services::{Accounts, Catalog, Error, SyncLimits, read_all_likes};
 use serde::Serialize;
@@ -8,14 +9,20 @@ pub struct ConnectionStatus {
     pub configured: bool,
     pub connected: bool,
     pub account: Option<ConnectionInfo>,
+    pub env_locked: bool,
+    pub client_id_hint: Option<String>,
+    pub has_secret: bool,
 }
 
 impl ConnectionStatus {
-    pub(super) fn unconfigured() -> Self {
+    pub(super) fn unconfigured(env_locked: bool) -> Self {
         Self {
             configured: false,
             connected: false,
             account: None,
+            env_locked,
+            client_id_hint: None,
+            has_secret: false,
         }
     }
 }
@@ -24,6 +31,7 @@ impl Client {
         &self,
         session: &SavedSession,
         adapter: &mut dyn Accounts,
+        creds: &AppCredentials,
         provider_error: fn(Error) -> ClientError,
     ) -> Result<ConnectionStatus, ClientError> {
         let local = adapter
@@ -50,6 +58,9 @@ impl Client {
             configured: true,
             connected,
             account,
+            env_locked: creds.env_locked,
+            client_id_hint: Some(mask_client_id(&creds.client_id)),
+            has_secret: creds.client_secret.is_some(),
         })
     }
     pub(super) fn import_provider(

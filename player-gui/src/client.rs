@@ -108,6 +108,7 @@ pub enum ClientError {
     InvalidServerUrl,
     ServerLocked,
     ServerSignOutRequired,
+    ProviderConfigLocked,
     SpotifyConfiguration,
     SpotifyDisconnected,
     SpotifyUnavailable,
@@ -578,6 +579,63 @@ impl Client {
             .filter(|s| !s.expired() && s.login.eq_ignore_ascii_case(login))
             .map(|s| self.scope(s))
             .ok_or(ClientError::SignedOut)
+    }
+
+    pub fn save_provider_config(
+        &self,
+        service: Service,
+        client_id: String,
+        client_secret: Option<String>,
+    ) -> Result<ConnectionStatus, ClientError> {
+        let session = self.active_session()?;
+        crate::provider_config::save_credentials(
+            service,
+            self.base_url.as_str(),
+            &session.login,
+            &client_id,
+            client_secret.as_deref(),
+        )?;
+        self.reset_provider(service)?;
+        self.provider_connection_status(service)
+    }
+
+    pub fn clear_provider_config(&self, service: Service) -> Result<ConnectionStatus, ClientError> {
+        let session = self.active_session()?;
+        crate::provider_config::clear_credentials(service, self.base_url.as_str(), &session.login)?;
+        self.reset_provider(service)?;
+        self.provider_connection_status(service)
+    }
+
+    fn active_session(&self) -> Result<SavedSession, ClientError> {
+        self.session
+            .lock()
+            .map_err(|_| ClientError::Unexpected)?
+            .as_ref()
+            .filter(|s| !s.expired())
+            .cloned()
+            .ok_or(ClientError::SignedOut)
+    }
+
+    fn reset_provider(&self, service: Service) -> Result<(), ClientError> {
+        match service {
+            Service::Spotify => *self.spotify.lock().map_err(|_| ClientError::Unexpected)? = None,
+            Service::YandexMusic => {
+                *self.yandex.lock().map_err(|_| ClientError::Unexpected)? = None
+            }
+            Service::YouTube => *self.youtube.lock().map_err(|_| ClientError::Unexpected)? = None,
+        }
+        Ok(())
+    }
+
+    fn provider_connection_status(
+        &self,
+        service: Service,
+    ) -> Result<ConnectionStatus, ClientError> {
+        match service {
+            Service::Spotify => self.spotify_status(),
+            Service::YandexMusic => self.yandex_status(),
+            Service::YouTube => self.youtube_status(),
+        }
     }
 
     fn scope(&self, session: &SavedSession) -> String {

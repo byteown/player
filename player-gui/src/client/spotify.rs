@@ -1,31 +1,31 @@
 use std::time::Duration;
 
 use super::{Client, ClientError, ConnectionStatus, SavedSession};
-use crate::session_vault::SessionVault;
-#[cfg(feature = "spotify-playback")]
+use crate::{
+    provider_config::{self, AppCredentials},
+    session_vault::SessionVault,
+};
 use player_library::Service;
 use player_services::{Accounts, Authorization, Error, spotify::Spotify};
 
 pub(super) struct Provider {
     scope: String,
+    creds: AppCredentials,
     adapter: Spotify,
 }
 
 impl Client {
     fn with_spotify<T>(
         &self,
-        operation: impl FnOnce(&SavedSession, &mut Spotify) -> Result<T, ClientError>,
+        operation: impl FnOnce(&SavedSession, &AppCredentials, &mut Spotify) -> Result<T, ClientError>,
     ) -> Result<T, ClientError> {
-        let session = self
-            .session
-            .lock()
-            .map_err(|_| ClientError::Unexpected)?
-            .as_ref()
-            .filter(|s| !s.expired())
-            .cloned()
-            .ok_or(ClientError::SignedOut)?;
-        let client_id = std::env::var("PLAYER_SPOTIFY_CLIENT_ID")
-            .map_err(|_| ClientError::SpotifyConfiguration)?;
+        let session = self.active_session()?;
+        let creds = provider_config::load_credentials(
+            Service::Spotify,
+            self.base_url.as_str(),
+            &session.login,
+        )?
+        .ok_or(ClientError::SpotifyConfiguration)?;
         let access = if cfg!(feature = "spotify-playback") {
             "streaming"
         } else {
@@ -33,7 +33,7 @@ impl Client {
         };
         let scope = format!(
             "spotify/{access}/{}/{}/{}",
-            self.base_url, session.login, client_id
+            self.base_url, session.login, creds.client_id
         );
         let mut service = self.spotify.lock().map_err(|_| ClientError::Unexpected)?;
         if service
@@ -41,51 +41,57 @@ impl Client {
             .is_none_or(|provider| provider.scope != scope)
         {
             let vault = SessionVault::new(&scope);
-            let adapter = Spotify::new(&client_id, Box::new(vault))
+            let adapter = Spotify::new(&creds.client_id, Box::new(vault))
                 .map_err(|_| ClientError::SpotifyConfiguration)?;
-            *service = Some(Provider { scope, adapter });
+            *service = Some(Provider {
+                scope,
+                creds: creds.clone(),
+                adapter,
+            });
         }
         let provider = service.as_mut().expect("Spotify is initialized");
-        operation(&session, &mut provider.adapter)
+        operation(&session, &provider.creds, &mut provider.adapter)
     }
 
     pub fn spotify_status(&self) -> Result<ConnectionStatus, ClientError> {
-        match self
-            .with_spotify(|session, adapter| self.provider_status(session, adapter, provider_error))
-        {
-            Err(ClientError::SpotifyConfiguration) => Ok(ConnectionStatus::unconfigured()),
+        match self.with_spotify(|session, creds, adapter| {
+            self.provider_status(session, adapter, creds, provider_error)
+        }) {
+            Err(ClientError::SpotifyConfiguration) => Ok(ConnectionStatus::unconfigured(
+                provider_config::is_env_locked_for(Service::Spotify),
+            )),
             other => other,
         }
     }
 
     pub fn spotify_begin(&self) -> Result<url::Url, ClientError> {
-        self.with_spotify(
-            |_, adapter| match adapter.begin_connect().map_err(provider_error)? {
+        self.with_spotify(|_, _, adapter| {
+            match adapter.begin_connect().map_err(provider_error)? {
                 Authorization::Browser { url } => Ok(url),
                 _ => Err(ClientError::SpotifyUnavailable),
-            },
-        )
+            }
+        })
     }
 
     pub fn spotify_cancel(&self) -> Result<(), ClientError> {
-        self.with_spotify(|_, adapter| {
+        self.with_spotify(|_, _, adapter| {
             adapter.cancel_connect();
             Ok(())
         })
     }
 
     pub fn spotify_finish(&self) -> Result<bool, ClientError> {
-        self.with_spotify(
-            |_, adapter| match adapter.finish_connect(Duration::from_millis(100)) {
+        self.with_spotify(|_, _, adapter| {
+            match adapter.finish_connect(Duration::from_millis(100)) {
                 Ok(_) => Ok(true),
                 Err(Error::PendingAuthorization) => Ok(false),
                 Err(error) => Err(provider_error(error)),
-            },
-        )
+            }
+        })
     }
 
     pub fn spotify_import(&self) -> Result<(), ClientError> {
-        self.with_spotify(|session, adapter| {
+        self.with_spotify(|session, _, adapter| {
             self.import_provider(
                 session,
                 adapter,
@@ -95,7 +101,7 @@ impl Client {
         })
     }
     pub fn spotify_disconnect(&self) -> Result<(), ClientError> {
-        self.with_spotify(|session, adapter| {
+        self.with_spotify(|session, _, adapter| {
             self.disconnect_provider(session, adapter, provider_error)
         })
     }
@@ -106,7 +112,7 @@ impl Client {
         id: &str,
         position: Duration,
     ) -> Result<Box<dyn player_services::PlaybackSession>, ClientError> {
-        self.with_spotify(|_, adapter| {
+        self.with_spotify(|_, _, adapter| {
             use player_services::Playback;
             adapter
                 .restore()

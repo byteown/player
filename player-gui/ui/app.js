@@ -24,11 +24,12 @@ const errors = {
   invalid_server_url: "Укажи адрес HTTPS или локальный HTTP (127.0.0.1 / localhost).",
   server_locked: "Адрес сервера задан переменной PLAYER_GUI_SERVER_URL.",
   server_sign_out_required: "Чтобы сменить сервер, сначала выйди из аккаунта.",
-  spotify_configuration: "Укажи Client ID Spotify в настройках запуска Player.",
+  provider_config_locked: "Параметры подключения заданы переменными окружения.",
+  spotify_configuration: "Укажи корректный Client ID Spotify в настройках подключения.",
   spotify_disconnected: "Spotify не подключён или авторизация прервана.",
   spotify_unavailable: "Не удалось связаться со Spotify или прочитать библиотеку.",
   spotify_rate_limited: "Spotify временно ограничил запросы. Повтори позже.",
-  yandex_configuration: "Укажи Client ID Яндекс Музыки в настройках запуска Player.",
+  yandex_configuration: "Укажи корректный Client ID (и при необходимости Client Secret) Яндекс Музыки в настройках подключения.",
   yandex_disconnected: "Яндекс Музыка не подключена или авторизация прервана.",
   yandex_unavailable: "Не удалось связаться с Яндекс Музыкой или прочитать библиотеку.",
   yandex_rate_limited: "Яндекс Музыка временно ограничила запросы. Повтори позже.",
@@ -474,23 +475,28 @@ $("settings-register").addEventListener("click", () => {
 function bindConnection(prefix, label) {
   let busy = false;
   let generation = 0;
+  const serviceName = prefix === "yandex" ? "yandex_music" : prefix;
   const connect = $(prefix + "-connect");
   const reload = $(prefix + "-reload");
   const disconnect = $(prefix + "-disconnect");
   const statusText = $(prefix + "-status");
   const errorId = prefix + "-error";
+  const clientIdInput = $(prefix + "-client-id");
+  const clientSecretInput = $(prefix + "-client-secret");
+  const saveConfigBtn = $(prefix + "-config-save");
+  const clearConfigBtn = $(prefix + "-config-clear");
+  const configNote = $(prefix + "-config-note");
+  let envLocked = false;
 
-  async function update() {
-    const available = embeddedProviders.has(prefix === "yandex" ? "yandex_music" : prefix);
-    $(prefix + "-features").textContent = available
-      ? "Импорт лайков · встроенный плеер" : "Импорт лайков · открытие в сервисе";
-    const status = await invoke(prefix + "_status");
+  function applyStatus(status) {
+    envLocked = Boolean(status.env_locked);
     connect.hidden = !status.configured || status.connected;
     reload.hidden = !status.connected;
     disconnect.hidden = !status.configured || !(status.account || status.connected);
     if (!status.configured) {
-      statusText.textContent = prefix === "youtube" ? errors.youtube_configuration
-        : "Для подключения нужен Client ID " + label + ".";
+      statusText.textContent = prefix === "youtube"
+        ? "Настрой OAuth-клиент Google в параметрах подключения ниже."
+        : "Укажи Client ID " + label + " в настройках приложения ниже.";
     } else if (status.account) {
       const time = status.account.last_sync_at;
       const detail = time
@@ -500,12 +506,43 @@ function bindConnection(prefix, label) {
     } else {
       statusText.textContent = "Аккаунт не подключён.";
     }
+    if (envLocked) {
+      configNote.textContent = "Задано переменными окружения" +
+        (status.client_id_hint ? " (" + status.client_id_hint + ")" : "") + ".";
+      configNote.hidden = false;
+    } else if (status.client_id_hint) {
+      configNote.textContent = "Сохранённый Client ID: " + status.client_id_hint +
+        (status.has_secret ? " · Client Secret сохранён" : "");
+      configNote.hidden = false;
+    } else {
+      configNote.textContent = "";
+      configNote.hidden = true;
+    }
+    clientIdInput.disabled = envLocked;
+    if (clientSecretInput) {
+      clientSecretInput.disabled = envLocked;
+      clientSecretInput.placeholder = status.has_secret
+        ? "Сохранён в защищённом хранилище"
+        : (prefix === "youtube" ? "Обязательно" : "Необязательно");
+    }
+    saveConfigBtn.disabled = envLocked;
+    clearConfigBtn.disabled = envLocked;
+    clearConfigBtn.hidden = envLocked || !status.configured;
+  }
+
+  async function update() {
+    const available = embeddedProviders.has(serviceName);
+    $(prefix + "-features").textContent = available
+      ? "Импорт лайков · встроенный плеер" : "Импорт лайков · открытие в сервисе";
+    applyStatus(await invoke(prefix + "_status"));
   }
 
   async function run(action) {
     if (busy) return;
     busy = true;
-    for (const button of [connect, reload, disconnect]) button.disabled = true;
+    for (const button of [connect, reload, disconnect, saveConfigBtn, clearConfigBtn]) {
+      button.disabled = true;
+    }
     statusText.textContent = "Проверяем подключение…";
     message(errorId);
     try {
@@ -521,6 +558,8 @@ function bindConnection(prefix, label) {
     } finally {
       busy = false;
       for (const button of [connect, reload, disconnect]) button.disabled = false;
+      saveConfigBtn.disabled = envLocked;
+      clearConfigBtn.disabled = envLocked;
     }
   }
 
@@ -532,8 +571,26 @@ function bindConnection(prefix, label) {
 
   connectionsDialog.addEventListener("close", () => {
     generation++;
+    if (clientSecretInput) clientSecretInput.value = "";
     invoke(prefix + "_cancel").catch(() => {});
   });
+
+  saveConfigBtn.addEventListener("click", () => run(async () => {
+    const clientId = clientIdInput.value;
+    const clientSecret = clientSecretInput ? clientSecretInput.value : null;
+    if (clientSecretInput) clientSecretInput.value = "";
+    await invoke("save_provider_config", {
+      service: serviceName,
+      clientId,
+      clientSecret,
+    });
+    clientIdInput.value = "";
+  }));
+  clearConfigBtn.addEventListener("click", () => run(async () => {
+    if (clientSecretInput) clientSecretInput.value = "";
+    clientIdInput.value = "";
+    await invoke("clear_provider_config", { service: serviceName });
+  }));
 
   connect.addEventListener("click", () => run(async () => {
     const attempt = ++generation;

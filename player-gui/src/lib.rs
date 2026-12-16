@@ -8,6 +8,7 @@ mod media_keys;
 #[path = "mpris.rs"]
 mod media_keys;
 mod outbox;
+mod provider_config;
 mod queue_store;
 mod server_config;
 mod session_vault;
@@ -267,6 +268,27 @@ async fn youtube_import(server: State<'_, Arc<ServerManager>>) -> Result<(), Cli
 #[tauri::command]
 async fn youtube_disconnect(server: State<'_, Arc<ServerManager>>) -> Result<(), ClientError> {
     request_client(server, Client::youtube_disconnect).await
+}
+
+#[tauri::command]
+async fn save_provider_config(
+    server: State<'_, Arc<ServerManager>>,
+    service: Service,
+    client_id: String,
+    client_secret: Option<String>,
+) -> Result<client::ConnectionStatus, ClientError> {
+    request_client(server, move |client| {
+        client.save_provider_config(service, client_id, client_secret)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn clear_provider_config(
+    server: State<'_, Arc<ServerManager>>,
+    service: Service,
+) -> Result<client::ConnectionStatus, ClientError> {
+    request_client(server, move |client| client.clear_provider_config(service)).await
 }
 
 #[tauri::command]
@@ -609,6 +631,8 @@ pub fn run() {
             youtube_cancel,
             youtube_import,
             youtube_disconnect,
+            save_provider_config,
+            clear_provider_config,
             spotify_embedded_available,
             play_spotify,
             yandex_status,

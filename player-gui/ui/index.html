@@ -239,6 +239,20 @@
       <button id="spotify-reload" class="secondary" type="button" hidden>Импортировать лайки</button>
       <button id="spotify-disconnect" class="secondary" type="button" hidden>Отключить</button>
     </div>
+    <details id="spotify-config" class="provider-config">
+      <summary>Настройки приложения</summary>
+      <div class="server-panel">
+        <p class="field-hint">Redirect URI: http://127.0.0.1:43819/callback</p>
+        <label>Client ID
+          <input id="spotify-client-id" autocomplete="off" spellcheck="false" placeholder="32 шестнадцатеричных символа" maxlength="64">
+        </label>
+        <p id="spotify-config-note" class="field-hint" hidden></p>
+        <div class="server-actions">
+          <button id="spotify-config-save" class="primary compact" type="button">Сохранить</button>
+          <button id="spotify-config-clear" class="plain compact" type="button" hidden>Сбросить</button>
+        </div>
+      </div>
+    </details>
     <h3>Яндекс Музыка</h3>
     <p id="yandex-features" class="features"></p>
     <p id="yandex-status" class="dialog-copy" role="status">Загрузка…</p>
@@ -248,6 +262,23 @@
       <button id="yandex-reload" class="secondary" type="button" hidden>Импортировать лайки</button>
       <button id="yandex-disconnect" class="secondary" type="button" hidden>Отключить</button>
     </div>
+    <details id="yandex-config" class="provider-config">
+      <summary>Настройки приложения</summary>
+      <div class="server-panel">
+        <p class="field-hint">OAuth-приложение Яндекс ID с авторизацией по коду устройства.</p>
+        <label>Client ID
+          <input id="yandex-client-id" autocomplete="off" spellcheck="false" placeholder="32 шестнадцатеричных символа" maxlength="64">
+        </label>
+        <label>Client Secret
+          <input id="yandex-client-secret" type="password" autocomplete="off" placeholder="Необязательно" maxlength="512">
+        </label>
+        <p id="yandex-config-note" class="field-hint" hidden></p>
+        <div class="server-actions">
+          <button id="yandex-config-save" class="primary compact" type="button">Сохранить</button>
+          <button id="yandex-config-clear" class="plain compact" type="button" hidden>Сбросить</button>
+        </div>
+      </div>
+    </details>
     <h3>YouTube</h3>
     <p class="dialog-copy">Импорт понравившихся видео из категории «Музыка». Список может отличаться от YouTube Music.</p>
     <p id="youtube-features" class="features"></p>
@@ -258,6 +289,23 @@
       <button id="youtube-reload" class="secondary" type="button" hidden>Импортировать лайки</button>
       <button id="youtube-disconnect" class="secondary" type="button" hidden>Отключить</button>
     </div>
+    <details id="youtube-config" class="provider-config">
+      <summary>Настройки приложения</summary>
+      <div class="server-panel">
+        <p class="field-hint">OAuth-клиент Google для компьютера с включённым YouTube Data API v3.</p>
+        <label>Client ID
+          <input id="youtube-client-id" autocomplete="off" spellcheck="false" placeholder="...apps.googleusercontent.com" maxlength="256">
+        </label>
+        <label>Client Secret
+          <input id="youtube-client-secret" type="password" autocomplete="off" placeholder="Обязательно" maxlength="512">
+        </label>
+        <p id="youtube-config-note" class="field-hint" hidden></p>
+        <div class="server-actions">
+          <button id="youtube-config-save" class="primary compact" type="button">Сохранить</button>
+          <button id="youtube-config-clear" class="plain compact" type="button" hidden>Сбросить</button>
+        </div>
+      </div>
+    </details>
   </dialog>
 
   <dialog id="add-dialog" aria-labelledby="add-title">
