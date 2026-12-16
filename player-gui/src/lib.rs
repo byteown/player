@@ -4,6 +4,9 @@ mod guest;
 mod links;
 #[cfg(windows)]
 mod media_keys;
+#[cfg(any(target_os = "linux", all(test, target_os = "macos")))]
+#[path = "mpris.rs"]
+mod media_keys;
 mod outbox;
 mod queue_store;
 mod session_vault;
@@ -531,7 +534,7 @@ pub fn run() {
                 Client::new(&base_url, Some(account_db)).expect("Invalid PLAYER_GUI_SERVER_URL");
             app.manage(Arc::new(client));
             youtube_frame::setup(app);
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "linux", all(test, target_os = "macos")))]
             app.manage(media_keys::MediaKeys::default());
             Ok(())
         })
@@ -575,9 +578,9 @@ pub fn run() {
             like_source,
             set_hidden,
             open_track,
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "linux", all(test, target_os = "macos")))]
             media_keys::subscribe_media,
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "linux", all(test, target_os = "macos")))]
             media_keys::update_media,
             choose_audio,
             play_local,

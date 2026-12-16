@@ -3,6 +3,9 @@
 let nativeMedia = false;
 let mediaSignature = "";
 let mediaPublished = false;
+let publishingMedia = false;
+let pendingMedia = null;
+let mediaRetryAt = 0;
 
 function mediaAction(action) {
   if (!localPlayback?.title || localPlayback.source === "youtube") return;
@@ -26,10 +29,26 @@ function publishMedia(snapshot) {
     next:!external && !$("local-next").disabled
   };
   const signature = JSON.stringify(update);
-  if (signature === mediaSignature) return;
+  if (signature === mediaSignature && (!mediaRetryAt || Date.now() < mediaRetryAt)) return;
   mediaSignature = signature;
-  invoke("update_media",update).then(ok => { mediaPublished = ok; })
-    .catch(() => { mediaPublished = false; });
+  mediaRetryAt = 0;
+  pendingMedia = update;
+  if (!publishingMedia) void flushMedia();
+}
+
+// Keep the last snapshot while the platform is registering or releasing controls.
+async function flushMedia() {
+  publishingMedia = true;
+  while (pendingMedia) {
+    const update = pendingMedia;
+    pendingMedia = null;
+    try {
+      mediaPublished = await invoke("update_media",update);
+    } catch { mediaPublished = false; }
+    mediaRetryAt = !mediaPublished && ["playing","paused"].includes(update.status)
+      ? Date.now() + 5000 : 0;
+  }
+  publishingMedia = false;
 }
 
 window.addEventListener("DOMContentLoaded", async () => {
@@ -44,8 +63,9 @@ window.addEventListener("DOMContentLoaded", async () => {
 window.addEventListener("keydown",event=>{
   if (event.repeat || event.defaultPrevented || (nativeMedia && mediaPublished)) return;
   const keys = {MediaTrackNext:"next", MediaTrackPrevious:"previous", MediaStop:"close",
-    MediaPlayPause:localPlayback?.paused ? "play" : "pause"};
-  if (Object.hasOwn(keys,event.key) && localPlayback?.source !== "youtube") {
+    MediaPlay:"play", MediaPause:"pause",
+    MediaPlayPause:localPlayback?.state === "paused" ? "play" : "pause"};
+  if (Object.hasOwn(keys,event.key) && localPlayback?.title && localPlayback.source !== "youtube") {
     event.preventDefault();
     mediaAction(keys[event.key]);
   }

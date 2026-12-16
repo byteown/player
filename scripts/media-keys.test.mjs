@@ -22,6 +22,7 @@ function controls(){
 test("publishes actual state changes and ignores redundant or unavailable actions", async()=>{
  const c=controls();
  await c.events.DOMContentLoaded();
+ await new Promise(setImmediate);
  c.publish();
  assert.equal(c.updates.length,1);
  c.press("play");
@@ -34,9 +35,59 @@ test("publishes actual state changes and ignores redundant or unavailable action
  c.press("next");
  assert.deepEqual(c.actions,["toggle_pause","toggle_pause","next"]);
  assert.equal(c.updates[1].status,"paused");
+ await new Promise(setImmediate);
  c.context.localPlayback.source="youtube";
  c.publish();
  c.press("next");
  assert.equal(c.actions.length,3);
  assert.equal(c.updates[2].status,"idle");
+});
+
+test("serializes slow platform updates and clears controls when switching to YouTube",async()=>{
+  const c=controls();
+  let finish;
+  c.context.invoke=(command,update)=>{
+    if(command==="subscribe_media") return true;
+    c.updates.push(update);
+    return new Promise(resolve=>{finish=resolve;});
+  };
+  await c.events.DOMContentLoaded();
+  await new Promise(setImmediate);
+  c.context.localPlayback.state="paused";
+  c.publish();
+  c.context.localPlayback.source="youtube";
+  c.publish();
+  assert.equal(c.updates.length,1);
+  finish(true);
+  await new Promise(setImmediate);
+  assert.deepEqual(c.updates.map(u=>u.status),["playing","idle"]);
+  assert.equal(c.updates[1].title,"");
+  finish(false);
+});
+
+test("focused keys work on bus failure, retry is bounded and native controls take over",async()=>{
+  const c=controls();
+  let now=100;
+  c.context.Date={now:()=>now};
+  c.context.invoke=async(command,update)=>{
+    if(command==="subscribe_media") return true;
+    c.updates.push(update);
+    if(c.updates.length===1) throw Error("offline");
+    return true;
+  };
+  await c.events.DOMContentLoaded();
+  await new Promise(setImmediate);
+  const press=(key,repeat=false)=>c.events.keydown({key,repeat,preventDefault(){}});
+  press("MediaPause",true);
+  press("MediaPause");
+  press("MediaTrackPrevious");
+  press("MediaTrackNext");
+  c.publish();
+  assert.equal(c.updates.length,1);
+  now+=5100;
+  c.publish();
+  await new Promise(setImmediate);
+  assert.equal(c.updates.length,2);
+  press("MediaStop");
+  assert.deepEqual(c.actions,["toggle_pause","next"]);
 });

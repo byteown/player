@@ -179,3 +179,14 @@ node scripts/windows-smoke.mjs --release --gui=target/m12-app/player-gui.exe --o
 ### M13 · Подготовка DEB
 
 16 декабря 2026, macOS arm64, Rust 1.100.1. Прошли fmt, check, строгий Clippy, 50 тестов и сборка workspace с lock-файлом, 16 тестов Node. Объединённая конфигурация Linux прошла проверку по JSON Schema Tauri 2. С подставными dpkg, dpkg-deb и desktop-file-validate скрипт принял фикстуру и отклонил отсутствие libsecret-tools и несовпадение бинарника. Реальные [сборка, распаковка и установка](linux.md) ожидают Ubuntu.
+
+### M13 · MPRIS
+
+16 декабря 2026 на macOS arm64 прошли fmt, check, строгий Clippy, сборки workspace и release GUI с custom-protocol, 51 тест Rust с отдельным dbus-daemon 1.14.10 и 18 тестов Node. Для повторения теста транспорта без пользовательской шины выполните
+
+```sh
+dbus-run-session -- cargo test --locked -p player-gui --lib media_keys -- --include-ignored
+node --test scripts/media-keys.test.mjs
+```
+
+Два подключения к шине проверяют чтение названия и статуса, смену идентификатора, фильтрацию команд, отсутствие ложных изменений до подтверждения плеером, отказ OpenUri и отключение. Канал Tauri в тесте принимает команды без окна и звука. В Node проверены резервные клавиши, повтор после ошибки и переход на YouTube при незавершённой публикации. Реальная клавиатура, WebKitGTK и Windows SMTC после изменения общего JS требуют проверки.
