@@ -254,3 +254,16 @@ node --test scripts/media-keys.test.mjs
 - `node --test scripts/*.test.mjs`: 19 из 21 пройдено; 2 ранее существовавших теста в `scripts/youtube-frame.test.mjs` упали с `ReferenceError: URLSearchParams is not defined` в изолированном VM-контексте Node (не относятся к данным правкам).
 
 Ручные проверки в реальном GUI на Windows/Linux, а также вход в реальные аккаунты Spotify, Яндекс Музыки и YouTube Music, воспроизведение потока Яндекс Музыки по подписке и сквозная проверка 60-секундной синхронизации между сервисами в живых аккаунтах остаются за владельцем.
+
+## Исправления Spotify, Яндекс Музыки, YouTube, громкости и обложек · 16 декабря 2026
+
+16 декабря 2026, macOS arm64, Rust 1.100.1, Node.js v26.15.0. Прошли:
+- `cargo fmt --all --check`
+- `cargo check --workspace --locked`, `cargo check -p player-services --no-default-features`, `cargo check -p player-services --all-features --locked`, `cargo check -p player-gui --no-default-features --locked`
+- `cargo clippy --workspace --all-targets --locked -- -D warnings` и `cargo clippy -p player-services --all-features --all-targets --locked -- -D warnings`
+- `cargo test --workspace --locked`: 82 пройдено, 1 пропущен по умолчанию (D-Bus `mpris` в `player-gui`, macOS) на 17 наборах (включая `decodes_in_memory_buffer_even_with_mismatched_extension_hint` в `player-core`, `spotify_tls_initializes_under_unified_features` в `player-gui` и новые тесты `yandex::playback` и `spotify::playback`).
+- `cargo test -p player-services --all-features --locked`: 24 пройдено на 3 наборах.
+- `node --check player-gui/ui/*.js player-gui/youtube-frame/frame.js`: без ошибок.
+- `node --test scripts/*.test.mjs`: 24 из 24 пройдено (включая `audio-only` режим и `desiredVolume` в `scripts/youtube-frame.test.mjs`, а также сохранение громкости без отмены загрузки в `scripts/playback-events.test.mjs`).
+
+Живой вход в Spotify/Яндекс Музыку/YouTube Music, воспроизведение по реальным подпискам и рендер обложек/IFrame в WebView2 на Windows и WebKitGTK на Linux требуют ручной проверки на целевых ОС.
