@@ -61,3 +61,5 @@ CLAUDE.md
 
 /player-server.sqlite3*
 /player-gui/gen/schemas/
+
+.DS_Store
