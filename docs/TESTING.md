@@ -228,3 +228,13 @@ node --test scripts/media-keys.test.mjs
 ## Интеграции Spotify, Яндекс Музыки и YouTube · 16 декабря 2026
 
 16 декабря 2026, macOS arm64, Rust 1.100.1. Прошли `cargo fmt --all --check`, `cargo check --workspace --locked`, `cargo clippy` с `-D warnings` для workspace, `player-services --features spotify-playback,yandex-playback,youtube` и `player-gui --features spotify-playback,yandex-playback`, сборка `player-gui --features spotify-playback,yandex-playback`, 17 тестов `player-services` (включая `track: null` и моно-сведение Spotify, регистронезависимый MIME и проверки CDN Яндекс Музыки, нормализацию `- Topic` / `— тема` в YouTube), 14 модульных тестов `player-gui --lib` (включая `provider_config`, `audio::service_tests` и `music.youtube.com` в `links`; 1 тест D-Bus `media_keys` пропущен по умолчанию) и тесты `player-server` (17), `player-library` (11) и `player-core` (6). Реальные аккаунты и воспроизведение по подпискам (M4.2, M5.2, M6.3) не проверялись.
+
+## Исправления интерфейса, паролей и прямого входа · 16 декабря 2026
+
+16 декабря 2026, macOS arm64, Rust 1.100.1. Прошли `cargo fmt --all`, `cargo check --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo clippy -p player-gui --features spotify-playback,yandex-playback --all-targets -- -D warnings`, сборка `player-gui --features spotify-playback,yandex-playback` и модульные/интеграционные наборы Rust:
+- `player-server` (17 тестов): подтверждено отклонение паролей длиной 5 и 7 символов (`400 Bad Request`) и успешная регистрация/вход с паролем из 8 символов (`201 Created`).
+- `player-services --all-features` (20 тестов: 17 unit + 3 catalog): добавлены проверки встроенного redirect `/login` для PKCE Spotify, разбора фрагмента `#access_token` Яндекс Музыки и валидации cookies / парсинга длительности / сборки треков YouTube Music через `ytmapi-rs`.
+- `player-gui --lib` (15 пройдено, 1 D-Bus `mpris` тест пропущен по умолчанию) и `player-gui --lib --features spotify-playback,yandex-playback` (16 пройдено, 1 пропущен): добавлены проверки `auth_window` (`build_youtube_cookie_header` и разбор фрагментов Яндекс ID) и ограничение прав `player-gui/capabilities/default.json` только окном `main`.
+- `player-library` (10 тестов: 2 unit + 2 protocol + 6 recordings; `sqlite` 0) и `player-core` (6 тестов).
+
+Реальная интерактивная авторизация в аккаунтах Spotify, Яндекс Музыки и Google / YouTube Music, а также визуальная регрессия обновлённой панели плеера и диалога «Подключения» на Windows (WebView2) и Node-скрипты (в этой среде `node` не установлен) требуют ручной/целевой проверки на настольной ОС с аккаунтами.
