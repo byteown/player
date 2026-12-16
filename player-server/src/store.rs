@@ -1,8 +1,16 @@
-use std::{path::Path, time::Duration};
+use std::{
+    ffi::OsString,
+    fs,
+    io::ErrorKind,
+    path::{Path, PathBuf},
+    time::Duration,
+};
 
-use anyhow::{Context, Result};
-use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use anyhow::{Context, Result, bail, ensure};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
+use serde::Serialize;
 
+use crate::auth;
 use player_library::{
     ConnectionInfo, Library, Settings,
     sqlite::{read_entry, read_json},
@@ -11,8 +19,61 @@ use player_library::{
 };
 
 const SESSION_LIFETIME_SECONDS: i64 = 30 * 24 * 60 * 60;
+pub const CURRENT_SCHEMA_VERSION: u32 = 3;
+
+const MIGRATIONS: [&str; 3] = [
+    include_str!("schema/001_original.sql"),
+    include_str!("schema/002_library.sql"),
+    include_str!("schema/003_receipts.sql"),
+];
 
 pub struct Store(Connection);
+
+#[derive(Debug, Serialize)]
+pub struct HealthReport {
+    pub schema_version: u32,
+    pub expected_version: u32,
+    pub integrity: String,
+    pub accounts: i64,
+    pub active_sessions: i64,
+    pub expired_sessions: i64,
+    pub likes: i64,
+    pub connections: i64,
+    pub receipts: i64,
+}
+
+#[derive(Debug, Serialize)]
+pub struct MigrationReport {
+    pub from_version: u32,
+    pub to_version: u32,
+    pub applied: u32,
+}
+
+#[derive(Debug, Serialize)]
+pub struct BackupReport {
+    pub destination: String,
+    pub bytes: u64,
+    pub schema_version: u32,
+    pub accounts: i64,
+    pub likes: i64,
+    pub connections: i64,
+}
+
+#[derive(Debug, Serialize)]
+pub struct RestoreReport {
+    pub source: String,
+    pub target: String,
+    pub bytes: u64,
+    pub schema_version: u32,
+    pub accounts: i64,
+    pub likes: i64,
+    pub connections: i64,
+}
+
+#[derive(Debug, Serialize)]
+pub struct PruneReport {
+    pub expired_sessions_removed: usize,
+}
 
 pub enum Updated {
     Applied(i64),
@@ -26,17 +87,301 @@ impl Store {
         let mut connection = Connection::open(path)
             .with_context(|| format!("Could not open database at {}", path.display()))?;
         connection.busy_timeout(Duration::from_secs(5))?;
-        connection.execute_batch("PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL;")?;
-        player_library::sqlite::migrate(
-            &mut connection,
-            &[
-                include_str!("schema/001_original.sql"),
-                include_str!("schema/002_library.sql"),
-                include_str!("schema/003_receipts.sql"),
-            ],
+        connection.execute_batch(
+            "PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL;",
         )?;
+        player_library::sqlite::migrate(&mut connection, &MIGRATIONS)?;
 
         Ok(Self(connection))
+    }
+
+    pub fn health_check(&self) -> Result<()> {
+        let ok: i64 = self.0.query_row("SELECT 1", [], |row| row.get(0))?;
+        ensure!(ok == 1, "Database health query returned unexpected value");
+        let version = self
+            .0
+            .pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))?;
+        ensure!(
+            version == CURRENT_SCHEMA_VERSION,
+            "Unexpected schema version {version}, expected {CURRENT_SCHEMA_VERSION}"
+        );
+        Ok(())
+    }
+
+    pub fn checkpoint_truncate(&self) -> Result<()> {
+        self.0.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")?;
+        Ok(())
+    }
+
+    pub fn migrate_only(path: &Path) -> Result<MigrationReport> {
+        let from_version = if path.exists() {
+            let connection = Connection::open_with_flags(
+                path,
+                OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+            )
+            .with_context(|| format!("Could not open database at {}", path.display()))?;
+            connection.busy_timeout(Duration::from_secs(5))?;
+            connection.pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))?
+        } else {
+            0
+        };
+        let store = Self::open(path)?;
+        let to_version = store
+            .0
+            .pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))?;
+        store.checkpoint_truncate()?;
+        Ok(MigrationReport {
+            from_version,
+            to_version,
+            applied: to_version.saturating_sub(from_version),
+        })
+    }
+
+    pub fn check_readonly(path: &Path) -> Result<HealthReport> {
+        ensure!(
+            path.is_file(),
+            "Database file does not exist at {}",
+            path.display()
+        );
+        let connection = Connection::open_with_flags(
+            path,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )
+        .with_context(|| format!("Could not open database read-only at {}", path.display()))?;
+        connection.busy_timeout(Duration::from_secs(5))?;
+        connection.execute_batch("PRAGMA foreign_keys = ON;")?;
+        let schema_version = verify_sqlite_integrity(&connection, false)?;
+        ensure!(
+            schema_version == CURRENT_SCHEMA_VERSION,
+            "Unexpected schema version {schema_version}, expected {CURRENT_SCHEMA_VERSION}"
+        );
+        read_health_report(&connection, schema_version)
+    }
+
+    pub fn backup(source_path: &Path, destination_path: &Path) -> Result<BackupReport> {
+        ensure!(
+            source_path.is_file(),
+            "Source database does not exist at {}",
+            source_path.display()
+        );
+        ensure!(
+            !destination_path.exists(),
+            "Backup destination already exists at {}",
+            destination_path.display()
+        );
+        ensure_parent_dir(destination_path)?;
+
+        let temp_path = temp_sibling(destination_path, "tmp")?;
+        let temp_str = temp_path
+            .to_str()
+            .context("Backup path must be valid UTF-8")?
+            .to_owned();
+
+        let backup_result = (|| -> Result<HealthReport> {
+            {
+                let source = Connection::open_with_flags(
+                    source_path,
+                    OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+                )
+                .with_context(|| {
+                    format!(
+                        "Could not open source database at {}",
+                        source_path.display()
+                    )
+                })?;
+                source.busy_timeout(Duration::from_secs(5))?;
+                source
+                    .execute("VACUUM INTO ?1", [&temp_str])
+                    .with_context(|| {
+                        format!(
+                            "Could not create SQLite backup from {}",
+                            source_path.display()
+                        )
+                    })?;
+            }
+            restrict_file_permissions(&temp_path)?;
+            Self::check_readonly(&temp_path)
+        })();
+
+        let report = match backup_result {
+            Ok(report) => report,
+            Err(error) => {
+                let _ = fs::remove_file(&temp_path);
+                return Err(error);
+            }
+        };
+
+        if let Err(error) = publish_new_file(&temp_path, destination_path) {
+            let _ = fs::remove_file(&temp_path);
+            return Err(error);
+        }
+
+        let bytes = fs::metadata(destination_path)
+            .with_context(|| format!("Could not stat backup at {}", destination_path.display()))?
+            .len();
+
+        Ok(BackupReport {
+            destination: destination_path.display().to_string(),
+            bytes,
+            schema_version: report.schema_version,
+            accounts: report.accounts,
+            likes: report.likes,
+            connections: report.connections,
+        })
+    }
+
+    pub fn restore(backup_path: &Path, target_path: &Path, force: bool) -> Result<RestoreReport> {
+        ensure!(
+            backup_path.is_file(),
+            "Backup file does not exist at {}",
+            backup_path.display()
+        );
+        if target_path.exists() {
+            let src_canon = fs::canonicalize(backup_path).with_context(|| {
+                format!("Could not resolve backup path {}", backup_path.display())
+            })?;
+            let dst_canon = fs::canonicalize(target_path).with_context(|| {
+                format!("Could not resolve target path {}", target_path.display())
+            })?;
+            ensure!(
+                src_canon != dst_canon,
+                "Backup source and target database cannot be the same file"
+            );
+        }
+        ensure_parent_dir(target_path)?;
+
+        {
+            let source = Connection::open_with_flags(
+                backup_path,
+                OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+            )
+            .with_context(|| {
+                format!(
+                    "Could not open backup file read-only at {}",
+                    backup_path.display()
+                )
+            })?;
+            source.busy_timeout(Duration::from_secs(5))?;
+            source.execute_batch("PRAGMA foreign_keys = ON;")?;
+            let version = verify_sqlite_integrity(&source, true)?;
+            ensure!(
+                version <= CURRENT_SCHEMA_VERSION,
+                "Backup schema version {version} is newer than supported version {CURRENT_SCHEMA_VERSION}"
+            );
+        }
+
+        let staged_path = temp_sibling(target_path, "restore.tmp")?;
+        let cleanup_staged = |path: &Path| {
+            let _ = fs::remove_file(path);
+            remove_wal_sidecars(path);
+        };
+
+        if let Err(error) = fs::copy(backup_path, &staged_path) {
+            cleanup_staged(&staged_path);
+            return Err(error).with_context(|| {
+                format!(
+                    "Could not stage backup {} to {}",
+                    backup_path.display(),
+                    staged_path.display()
+                )
+            });
+        }
+        if let Err(error) = restrict_file_permissions(&staged_path) {
+            cleanup_staged(&staged_path);
+            return Err(error);
+        }
+
+        if let Err(error) = (|| -> Result<HealthReport> {
+            {
+                let staged = Self::open(&staged_path)?;
+                staged.checkpoint_truncate()?;
+            }
+            remove_wal_sidecars(&staged_path);
+            Self::check_readonly(&staged_path)
+        })() {
+            cleanup_staged(&staged_path);
+            return Err(error);
+        }
+
+        if target_path.exists() {
+            if !force {
+                cleanup_staged(&staged_path);
+                bail!(
+                    "Target database already exists at {}; stop player-server and pass --force to overwrite it",
+                    target_path.display()
+                );
+            }
+            let existing = Connection::open_with_flags(
+                target_path,
+                OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+            )
+            .with_context(|| {
+                cleanup_staged(&staged_path);
+                format!(
+                    "Could not open target database at {}",
+                    target_path.display()
+                )
+            })?;
+            existing.busy_timeout(Duration::from_millis(500))?;
+            if let Err(error) = existing.execute_batch("BEGIN EXCLUSIVE; ROLLBACK;") {
+                cleanup_staged(&staged_path);
+                return Err(error)
+                    .context("Target database is busy; stop player-server before restoring");
+            }
+        }
+
+        if let Err(error) = fs::rename(&staged_path, target_path) {
+            cleanup_staged(&staged_path);
+            return Err(error).with_context(|| {
+                format!(
+                    "Could not move restored database into {}",
+                    target_path.display()
+                )
+            });
+        }
+        remove_wal_sidecars(target_path);
+
+        let report = Self::check_readonly(target_path)?;
+        let bytes = fs::metadata(target_path)
+            .with_context(|| format!("Could not stat database at {}", target_path.display()))?
+            .len();
+
+        Ok(RestoreReport {
+            source: backup_path.display().to_string(),
+            target: target_path.display().to_string(),
+            bytes,
+            schema_version: report.schema_version,
+            accounts: report.accounts,
+            likes: report.likes,
+            connections: report.connections,
+        })
+    }
+
+    pub fn prune(&mut self) -> Result<PruneReport> {
+        let expired_sessions_removed = self
+            .0
+            .execute("DELETE FROM sessions WHERE expires_at <= unixepoch()", [])?;
+        self.0
+            .execute_batch("PRAGMA wal_checkpoint(PASSIVE); PRAGMA optimize;")?;
+        Ok(PruneReport {
+            expired_sessions_removed,
+        })
+    }
+
+    pub fn revoke_sessions(&self, login: &str) -> Result<Option<usize>> {
+        let account_id: Option<i64> = self
+            .0
+            .query_row("SELECT id FROM accounts WHERE login = ?1", [login], |row| {
+                row.get(0)
+            })
+            .optional()?;
+        let Some(account_id) = account_id else {
+            return Ok(None);
+        };
+        let removed = self
+            .0
+            .execute("DELETE FROM sessions WHERE account_id = ?1", [account_id])?;
+        Ok(Some(removed))
     }
 
     pub fn create_account(&self, login: &str, password_hash: &str) -> Result<bool> {
@@ -449,4 +794,139 @@ fn session_account(connection: &Connection, digest: &[u8]) -> Result<Option<(i64
 pub enum SyncResult {
     Unchanged,
     Changed(sync::Snapshot),
+}
+
+fn verify_sqlite_integrity(connection: &Connection, require_accounts_table: bool) -> Result<u32> {
+    let integrity: Vec<String> = connection
+        .prepare("PRAGMA integrity_check")?
+        .query_map([], |row| row.get::<_, String>(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    ensure!(
+        integrity.as_slice() == ["ok"],
+        "SQLite integrity check failed: {}",
+        integrity.join("; ")
+    );
+    let fk_errors = connection
+        .prepare("PRAGMA foreign_key_check")?
+        .query_map([], |row| row.get::<_, String>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    ensure!(
+        fk_errors.is_empty(),
+        "SQLite foreign key check failed on {} table(s)",
+        fk_errors.len()
+    );
+    if require_accounts_table {
+        let has_accounts: i64 = connection.query_row(
+            "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'accounts'",
+            [],
+            |row| row.get(0),
+        )?;
+        ensure!(
+            has_accounts == 1,
+            "Database file does not contain Player accounts schema"
+        );
+    }
+    Ok(connection.pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))?)
+}
+
+fn read_health_report(connection: &Connection, schema_version: u32) -> Result<HealthReport> {
+    Ok(HealthReport {
+        schema_version,
+        expected_version: CURRENT_SCHEMA_VERSION,
+        integrity: "ok".to_owned(),
+        accounts: connection.query_row("SELECT count(*) FROM accounts", [], |row| row.get(0))?,
+        active_sessions: connection.query_row(
+            "SELECT count(*) FROM sessions WHERE expires_at > unixepoch()",
+            [],
+            |row| row.get(0),
+        )?,
+        expired_sessions: connection.query_row(
+            "SELECT count(*) FROM sessions WHERE expires_at <= unixepoch()",
+            [],
+            |row| row.get(0),
+        )?,
+        likes: connection.query_row("SELECT count(*) FROM likes", [], |row| row.get(0))?,
+        connections: connection.query_row(
+            "SELECT count(*) FROM library_connections",
+            [],
+            |row| row.get(0),
+        )?,
+        receipts: connection.query_row("SELECT count(*) FROM library_receipts", [], |row| {
+            row.get(0)
+        })?,
+    })
+}
+
+fn ensure_parent_dir(path: &Path) -> Result<()> {
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        ensure!(
+            parent.is_dir(),
+            "Parent directory does not exist at {}",
+            parent.display()
+        );
+    }
+    Ok(())
+}
+
+fn temp_sibling(path: &Path, label: &str) -> Result<PathBuf> {
+    let suffix = &auth::new_token()?[..16];
+    let mut name = path
+        .file_name()
+        .context("Database path must include a file name")?
+        .to_os_string();
+    name.push(format!(".{label}.{suffix}"));
+    Ok(match path.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent.join(name),
+        _ => PathBuf::from(name),
+    })
+}
+
+fn publish_new_file(source: &Path, destination: &Path) -> Result<()> {
+    #[cfg(unix)]
+    match fs::hard_link(source, destination) {
+        Ok(()) => {
+            fs::remove_file(source).with_context(|| {
+                format!("Could not remove temporary backup {}", source.display())
+            })?;
+            return Ok(());
+        }
+        Err(error) if error.kind() == ErrorKind::Unsupported => {}
+        Err(error) => {
+            return Err(error)
+                .with_context(|| format!("Could not publish backup to {}", destination.display()));
+        }
+    }
+    ensure!(
+        !destination.exists(),
+        "Backup destination already exists at {}",
+        destination.display()
+    );
+    fs::rename(source, destination)
+        .with_context(|| format!("Could not move backup to {}", destination.display()))
+}
+
+fn restrict_file_permissions(path: &Path) -> Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(path, fs::Permissions::from_mode(0o600))
+            .with_context(|| format!("Could not restrict permissions on {}", path.display()))?;
+    }
+    #[cfg(not(unix))]
+    let _ = path;
+    Ok(())
+}
+
+fn remove_wal_sidecars(path: &Path) {
+    for suffix in ["-wal", "-shm"] {
+        let _ = fs::remove_file(sidecar_path(path, suffix));
+    }
+}
+
+fn sidecar_path(path: &Path, suffix: &str) -> PathBuf {
+    let mut raw: OsString = path.as_os_str().to_os_string();
+    raw.push(suffix);
+    PathBuf::from(raw)
 }

@@ -1,3 +1,5 @@
+use std::path::PathBuf;
+
 use axum::{
     body::{Body, to_bytes},
     http::{Method, Request},
@@ -575,16 +577,326 @@ async fn sorting_syncs_to_the_same_account_without_affecting_other_accounts() {
 
 impl TestDatabase {
     fn router(&self) -> Router {
-        routes(Arc::new(App {
-            store: Mutex::new(Store::open(&self.0).unwrap()),
-            password_slots: Arc::new(Semaphore::new(4)),
-            dummy_hash: auth::hash_password("test-only unused dummy password").unwrap(),
-        }))
+        self.router_with_config(ServerConfig::default())
+    }
+
+    fn router_with_config(&self, config: ServerConfig) -> Router {
+        routes(App::new(Store::open(&self.0).unwrap(), &config).unwrap())
     }
 }
 
 impl Drop for TestDatabase {
     fn drop(&mut self) {
         let _ = std::fs::remove_file(&self.0);
+        for suffix in ["-wal", "-shm"] {
+            let mut sidecar = self.0.as_os_str().to_os_string();
+            sidecar.push(suffix);
+            let _ = std::fs::remove_file(PathBuf::from(sidecar));
+        }
     }
+}
+
+#[tokio::test]
+async fn health_check_and_security_headers() {
+    let database = TestDatabase(env::temp_dir().join(format!(
+        "player-health-{}.sqlite3",
+        auth::new_token().unwrap()
+    )));
+    let app = database.router();
+    let response = app
+        .oneshot(Request::get("/health").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+    assert_eq!(
+        response.headers()[header::X_CONTENT_TYPE_OPTIONS],
+        "nosniff"
+    );
+    assert_eq!(response.headers()[header::X_FRAME_OPTIONS], "DENY");
+    assert_eq!(response.headers()[header::REFERRER_POLICY], "no-referrer");
+    assert!(!response.headers()["x-request-id"].is_empty());
+}
+
+#[tokio::test]
+async fn rate_limits_auth_and_login_failures_with_retry_after() {
+    let database = TestDatabase(env::temp_dir().join(format!(
+        "player-ratelimit-{}.sqlite3",
+        auth::new_token().unwrap()
+    )));
+    let store = Store::open(&database.0).unwrap();
+    let password = "valid test password 123";
+    store
+        .create_account("listener", &auth::hash_password(password).unwrap())
+        .unwrap();
+    drop(store);
+
+    let untrusted_app = database.router_with_config(ServerConfig {
+        login_failure_limit: 2,
+        auth_rate_per_min: 10,
+        ..ServerConfig::default()
+    });
+    for _ in 0..2 {
+        let response = untrusted_app
+            .clone()
+            .oneshot(
+                Request::post("/v1/session")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .header("x-real-ip", "198.51.100.1")
+                    .body(Body::from(
+                        json!({"login":"listener","password":"wrong password"}).to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    }
+    let locked = untrusted_app
+        .clone()
+        .oneshot(
+            Request::post("/v1/session")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header("x-real-ip", "198.51.100.2")
+                .body(Body::from(
+                    json!({"login":"listener","password":password}).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(locked.status(), StatusCode::TOO_MANY_REQUESTS);
+    assert!(locked.headers().contains_key(header::RETRY_AFTER));
+
+    // Fresh app instance: successful login clears failure tracker, and IP auth rate limit fires.
+    let trusted_app = database.router_with_config(ServerConfig {
+        trust_proxy: true,
+        login_failure_limit: 2,
+        auth_rate_per_min: 2,
+        ..ServerConfig::default()
+    });
+    let fail = trusted_app
+        .clone()
+        .oneshot(
+            Request::post("/v1/session")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header("x-real-ip", "203.0.113.10")
+                .body(Body::from(
+                    json!({"login":"listener","password":"wrong password"}).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(fail.status(), StatusCode::UNAUTHORIZED);
+
+    let ok = trusted_app
+        .clone()
+        .oneshot(
+            Request::post("/v1/session")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header("x-real-ip", "203.0.113.10")
+                .body(Body::from(
+                    json!({"login":"listener","password":password}).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(ok.status(), StatusCode::OK);
+
+    let ip_limited = trusted_app
+        .clone()
+        .oneshot(
+            Request::post("/v1/session")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header("x-real-ip", "203.0.113.10")
+                .body(Body::from(
+                    json!({"login":"listener","password":password}).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(ip_limited.status(), StatusCode::TOO_MANY_REQUESTS);
+    assert!(ip_limited.headers().contains_key(header::RETRY_AFTER));
+
+    // Different proxied client IP is still allowed when trust_proxy = true.
+    let other_ip = trusted_app
+        .oneshot(
+            Request::post("/v1/session")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header("x-real-ip", "203.0.113.11")
+                .body(Body::from(
+                    json!({"login":"listener","password":password}).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(other_ip.status(), StatusCode::OK);
+}
+
+#[tokio::test]
+async fn online_backup_check_and_verified_restore() {
+    let dir = env::temp_dir().join(format!("player-backup-test-{}", auth::new_token().unwrap()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let db_path = dir.join("live.sqlite3");
+    let backup_path = dir.join("backup.sqlite3");
+
+    let mut store = Store::open(&db_path).unwrap();
+    let token = "e".repeat(64);
+    let digest = auth::token_digest(&token).unwrap();
+    store.create_account("listener", "test-hash").unwrap();
+    store.create_session(1, &digest).unwrap();
+    store
+        .update(
+            &digest,
+            Update {
+                base_revision: 0,
+                changes: vec![player_library::v1::Change::Like {
+                    track: player_library::v1::Track {
+                        service: player_library::Service::YouTube,
+                        track_id: "dQw4w9WgXcQ".into(),
+                        title: "Keep Me".into(),
+                        artist: "Artist".into(),
+                    },
+                }],
+            },
+            None,
+        )
+        .unwrap();
+
+    // Perform online backup while `store` connection remains open in WAL mode.
+    let backup_report = Store::backup(&db_path, &backup_path).unwrap();
+    assert_eq!(backup_report.accounts, 1);
+    assert_eq!(backup_report.likes, 1);
+    assert_eq!(backup_report.schema_version, store::CURRENT_SCHEMA_VERSION);
+    let check_report = Store::check_readonly(&backup_path).unwrap();
+    assert_eq!(check_report.integrity, "ok");
+    assert_eq!(check_report.active_sessions, 1);
+
+    // Backup refuses to overwrite an existing file.
+    assert!(Store::backup(&db_path, &backup_path).is_err());
+
+    // Mutate live database after backup.
+    store
+        .update(
+            &digest,
+            Update {
+                base_revision: 1,
+                changes: vec![player_library::v1::Change::Like {
+                    track: player_library::v1::Track {
+                        service: player_library::Service::Spotify,
+                        track_id: "track2".into(),
+                        title: "After Backup".into(),
+                        artist: "Artist".into(),
+                    },
+                }],
+            },
+            None,
+        )
+        .unwrap();
+    assert_eq!(store.snapshot(&digest).unwrap().unwrap().revision, 2);
+
+    // Restore without --force refuses to overwrite existing DB.
+    assert!(Store::restore(&backup_path, &db_path, false).is_err());
+
+    drop(store);
+
+    // Restore with --force replaces DB and clears stale WAL/SHM sidecars.
+    let restore_report = Store::restore(&backup_path, &db_path, true).unwrap();
+    assert_eq!(restore_report.accounts, 1);
+    assert_eq!(restore_report.likes, 1);
+
+    let mut reopened = Store::open(&db_path).unwrap();
+    let restored_snapshot = reopened.snapshot(&digest).unwrap().unwrap();
+    assert_eq!(restored_snapshot.revision, 1);
+    assert_eq!(restored_snapshot.tracks.len(), 1);
+    assert_eq!(restored_snapshot.tracks[0].title, "Keep Me");
+    assert_eq!(Store::check_readonly(&db_path).unwrap().likes, 1);
+
+    drop(reopened);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn restore_rejects_corrupted_backup_and_migrates_legacy_backup() {
+    let dir = env::temp_dir().join(format!(
+        "player-restore-edge-{}",
+        auth::new_token().unwrap()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let target_path = dir.join("target.sqlite3");
+    let corrupt_path = dir.join("corrupt.sqlite3");
+    let legacy_path = dir.join("legacy.sqlite3");
+
+    let store = Store::open(&target_path).unwrap();
+    store.create_account("listener", "hash").unwrap();
+    drop(store);
+
+    std::fs::write(&corrupt_path, b"not a sqlite database").unwrap();
+    assert!(Store::restore(&corrupt_path, &target_path, true).is_err());
+    assert_eq!(Store::check_readonly(&target_path).unwrap().accounts, 1);
+
+    // Build a v1 legacy backup (user_version = 0, original schema only).
+    {
+        let conn = rusqlite::Connection::open(&legacy_path).unwrap();
+        conn.execute_batch(include_str!("schema/001_original.sql"))
+            .unwrap();
+        conn.execute_batch(
+            "INSERT INTO accounts VALUES (1, 'legacy', 'hash', 5);
+             INSERT INTO likes VALUES (1, 'youtube', 'abc-123', 'Old Song', 'Old Artist');",
+        )
+        .unwrap();
+    }
+    let report = Store::restore(&legacy_path, &target_path, true).unwrap();
+    assert_eq!(report.schema_version, store::CURRENT_SCHEMA_VERSION);
+    assert_eq!(report.accounts, 1);
+    assert_eq!(report.likes, 1);
+
+    let reopened = Store::open(&target_path).unwrap();
+    assert_eq!(reopened.credentials("legacy").unwrap().unwrap().0, 1);
+    drop(reopened);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn prune_and_revoke_sessions() {
+    let dir = env::temp_dir().join(format!("player-prune-{}", auth::new_token().unwrap()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let db_path = dir.join("db.sqlite3");
+    let mut store = Store::open(&db_path).unwrap();
+    store.create_account("alice", "hash").unwrap();
+    store.create_account("bob", "hash").unwrap();
+
+    let alice_active = auth::token_digest(&"a".repeat(64)).unwrap();
+    let bob_active = auth::token_digest(&"b".repeat(64)).unwrap();
+    store.create_session(1, &alice_active).unwrap();
+    store.create_session(2, &bob_active).unwrap();
+    drop(store);
+
+    // Insert one expired session directly to test prune.
+    {
+        let conn = rusqlite::Connection::open(&db_path).unwrap();
+        conn.execute(
+            "INSERT INTO sessions (digest, account_id, expires_at) VALUES (?1, 1, 1)",
+            [&[9_u8; 32][..]],
+        )
+        .unwrap();
+    }
+
+    let mut store = Store::open(&db_path).unwrap();
+    let prune_report = store.prune().unwrap();
+    assert_eq!(prune_report.expired_sessions_removed, 1);
+    assert!(store.snapshot(&alice_active).unwrap().is_some());
+    assert!(store.snapshot(&bob_active).unwrap().is_some());
+
+    assert_eq!(store.revoke_sessions("alice").unwrap(), Some(1));
+    assert_eq!(store.revoke_sessions("unknown").unwrap(), None);
+    assert!(store.snapshot(&alice_active).unwrap().is_none());
+    assert!(store.snapshot(&bob_active).unwrap().is_some());
+
+    drop(store);
+    let _ = std::fs::remove_dir_all(&dir);
 }
