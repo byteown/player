@@ -238,3 +238,19 @@ node --test scripts/media-keys.test.mjs
 - `player-library` (10 тестов: 2 unit + 2 protocol + 6 recordings; `sqlite` 0) и `player-core` (6 тестов).
 
 Реальная интерактивная авторизация в аккаунтах Spotify, Яндекс Музыки и Google / YouTube Music, а также визуальная регрессия обновлённой панели плеера и диалога «Подключения» на Windows (WebView2) и Node-скрипты (в этой среде `node` не установлен) требуют ручной/целевой проверки на настольной ОС с аккаунтами.
+
+## Исправления входов в браузер, Яндекс Музыки, синхронизации сервисов и громкости · 16 декабря 2026
+
+16 декабря 2026, macOS arm64, Rust 1.100.1. Прошли:
+- `cargo fmt --all --check`
+- `cargo clippy --workspace --all-targets --locked -- -D warnings`
+- `cargo clippy -p player-services --all-features --all-targets --locked -- -D warnings`
+- `cargo check -p player-gui --no-default-features --locked`
+- `cargo test --workspace --locked`: 77 пройдено, 1 пропущен по умолчанию (D-Bus `mpris` в `player-gui`, macOS) на 17 наборах, включая:
+  - `player-core`: 7 тестов (добавлен `decodes_and_seeks_in_memory_wave_buffer` для `PartDecoder::from_bytes`).
+  - `player-gui --lib` (с `default = ["spotify-playback", "yandex-playback"]`): 16 пройдено, 1 пропущен (добавлены тесты `provider::tests` на однократный повтор при `409 Conflict`, определение смены ревизии и cooldown в `sync_connected_providers`).
+- `cargo test -p player-services --all-features --locked`: 21 тест на 3 наборах (добавлены тесты на `parse_oauth_input`, hex `<ts>` / `get-aac` / `mds.yandex.net` / `music.yandex.ru` в `yandex::playback`, повторный `begin_connect` и 429 backoff в `spotify::tests`, а также `extract_cookie_header` для `Copy as cURL`, `Copy as fetch`, HTTP-заголовков и `__Secure-1PAPISID` / `__Secure-1PSID` в `youtube_music`).
+- Синтаксис JS (`node --check player-gui/ui/*.js`): без ошибок.
+- `node --test scripts/*.test.mjs`: 19 из 21 пройдено; 2 ранее существовавших теста в `scripts/youtube-frame.test.mjs` упали с `ReferenceError: URLSearchParams is not defined` в изолированном VM-контексте Node (не относятся к данным правкам).
+
+Ручные проверки в реальном GUI на Windows/Linux, а также вход в реальные аккаунты Spotify, Яндекс Музыки и YouTube Music, воспроизведение потока Яндекс Музыки по подписке и сквозная проверка 60-секундной синхронизации между сервисами в живых аккаунтах остаются за владельцем.
