@@ -43,7 +43,11 @@ impl Client {
             "spotify/{access}/{}/{}/{}",
             self.base_url, session.login, effective_id
         );
-        let mut service = self.spotify.lock().map_err(|_| ClientError::Unexpected)?;
+        let mut service = self.spotify.lock().unwrap_or_else(|poisoned| {
+            let mut guard = poisoned.into_inner();
+            *guard = None;
+            guard
+        });
         if service
             .as_ref()
             .is_none_or(|provider| provider.scope != scope || provider.creds != creds)

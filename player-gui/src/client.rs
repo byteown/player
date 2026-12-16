@@ -145,6 +145,7 @@ pub struct Client {
     retry: Mutex<Option<(Instant, u32)>>,
     spotify: Mutex<Option<spotify::Provider>>,
     yandex: Mutex<Option<yandex::Provider>>,
+    yandex_token: Mutex<Option<String>>,
     youtube: Mutex<Option<youtube::Provider>>,
     provider_cooldowns: Mutex<HashMap<player_library::Service, Instant>>,
 }
@@ -184,6 +185,7 @@ impl Client {
             retry: Mutex::new(None),
             spotify: Mutex::new(None),
             yandex: Mutex::new(None),
+            yandex_token: Mutex::new(None),
             youtube: Mutex::new(None),
             provider_cooldowns: Mutex::new(HashMap::new()),
         })
@@ -277,6 +279,7 @@ impl Client {
         if let Ok(mut cooldowns) = self.provider_cooldowns.lock() {
             cooldowns.clear();
         }
+        self.clear_yandex_token();
         Ok(())
     }
 
@@ -329,6 +332,7 @@ impl Client {
         if let Ok(mut cooldowns) = self.provider_cooldowns.lock() {
             cooldowns.clear();
         }
+        self.clear_yandex_token();
         Ok(())
     }
 
@@ -631,11 +635,28 @@ impl Client {
 
     fn reset_provider(&self, service: Service) -> Result<(), ClientError> {
         match service {
-            Service::Spotify => *self.spotify.lock().map_err(|_| ClientError::Unexpected)? = None,
-            Service::YandexMusic => {
-                *self.yandex.lock().map_err(|_| ClientError::Unexpected)? = None
+            Service::Spotify => {
+                *self.spotify.lock().unwrap_or_else(|poisoned| {
+                    let mut guard = poisoned.into_inner();
+                    *guard = None;
+                    guard
+                }) = None;
             }
-            Service::YouTube => *self.youtube.lock().map_err(|_| ClientError::Unexpected)? = None,
+            Service::YandexMusic => {
+                *self.yandex.lock().unwrap_or_else(|poisoned| {
+                    let mut guard = poisoned.into_inner();
+                    *guard = None;
+                    guard
+                }) = None;
+                self.clear_yandex_token();
+            }
+            Service::YouTube => {
+                *self.youtube.lock().unwrap_or_else(|poisoned| {
+                    let mut guard = poisoned.into_inner();
+                    *guard = None;
+                    guard
+                }) = None;
+            }
         }
         if let Ok(mut cooldowns) = self.provider_cooldowns.lock() {
             cooldowns.clear();

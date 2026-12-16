@@ -135,15 +135,30 @@ function trackRow() {
     element.title = value;
     element.setAttribute("aria-label", value);
   }
-  const title = button("song", async () => {
+  async function activateTrack() {
     message("library-message");
     try {
-      if (embedded) startEntry(queue.add(queueSources(row,track),true));
-      else await invoke("open_track", {service:track.service,trackId:track.track_id});
+      if (embedded) {
+        const active = typeof playingTrack === "function" ? playingTrack() : null;
+        const canToggle = active
+          && sourceKey(active) === sourceKey(track)
+          && !localPlayback?.finished
+          && (localPlayback?.state === "playing" || localPlayback?.state === "paused");
+        if (canToggle) void controlPlayback("toggle_pause");
+        else startEntry(queue.add(queueSources(row,track),true));
+      } else {
+        await invoke("open_track", {service:track.service,trackId:track.track_id});
+      }
     } catch (error) {
       message("library-message", errors[error] ?? errors.unexpected);
     }
-  });
+  }
+  const title = button("song", activateTrack);
+  const coverButton = button("track-cover", activateTrack);
+  const coverOverlay = document.createElement("span");
+  coverOverlay.className = "cover-play";
+  coverOverlay.setAttribute("aria-hidden", "true");
+  coverOverlay.append(icon("play"));
   const image = document.createElement("img");
   image.alt = "";
   image.referrerPolicy = "no-referrer";
@@ -151,6 +166,7 @@ function trackRow() {
   image.addEventListener("error", () => {
     if (image.getAttribute("src") !== "artwork.svg") image.src = "artwork.svg";
   });
+  coverButton.append(image, coverOverlay);
   const text = document.createElement("div");
   text.className = "track-text";
   const artist = document.createElement("span");
@@ -159,7 +175,7 @@ function trackRow() {
   text.append(title,artist,album);
   const info = document.createElement("div");
   info.className = "track-details";
-  info.append(image,text);
+  info.append(coverButton,text);
   details.append(info);
   const note = document.createElement("span");
   note.className = "like-origin";
@@ -179,7 +195,13 @@ function trackRow() {
     track = selected;
     const name = providers[track.service];
     embedded = embeddedProviders.has(track.service) && (!guestMode || track.service === "youtube");
-    label(title,(embedded ? "Воспроизвести" : "Открыть в сервисе") + " «" + track.title + "» · " + name);
+    tr.dataset.sourceKey = sourceKey(track);
+    tr.dataset.embedded = embedded ? "true" : "false";
+    tr.dataset.trackTitle = track.title;
+    tr.dataset.providerName = name;
+    const actionLabel = (embedded ? "Воспроизвести" : "Открыть в сервисе") + " «" + track.title + "» · " + name;
+    label(title, actionLabel);
+    label(coverButton, actionLabel);
     localText(title,track.title);
     const description = [track.album,track.version,track.duration ? localTime(track.duration/1000) : ""].filter(Boolean).join(" · ");
     for (const [line,value] of [[artist,track.artist || ""],[album,description]]) {
@@ -199,6 +221,7 @@ function trackRow() {
     like.setAttribute("aria-pressed",String(track.own));
     label(enqueueButton,"В конец очереди · " + track.title);
     label(more,"Действия · " + track.title);
+    if (typeof syncRowPlayback === "function") syncRowPlayback(tr);
   }
 
   tr.bindRecording = next => {

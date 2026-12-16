@@ -62,7 +62,7 @@ test("SDK events drive the clock and a hidden frame pauses",()=>{
     pauseVideo(){commands.push("pause");} playVideo(){commands.push("play");}
   }};
   window.YT=YT;
-  run("youtube-frame/frame.js",{window,parent,document,location:{origin:bridge},YT});
+  run("youtube-frame/frame.js",{window,parent,document,location:{origin:bridge},URLSearchParams,YT});
   window.onYouTubeIframeAPIReady();
   const load={source:parent,origin:host,data:{type:"load",id}};
   events.message({...load,origin:"https://other.invalid"});
@@ -105,20 +105,85 @@ test("loopback host and tauri://localhost origin handshake validate allowlists",
     window:{addEventListener(){}},
     parent:{postMessage:(data,target)=>{replies.push([data,target]);}},
     document:{head:{append(){}},createElement:()=>({}),addEventListener(){}},
-    location:{origin:"http://127.0.0.1:43210",search:"?parent=tauri%3A%2F%2Flocalhost"}
+    location:{origin:"http://127.0.0.1:43210",search:"?parent=tauri%3A%2F%2Flocalhost"},
+    URLSearchParams
   };
   run("youtube-frame/frame.js",frameCtx);
   frameCtx.window.onYouTubeIframeAPIReady();
-  assert.deepEqual(replies[0],[{type:"ready"},"tauri://localhost"]);
+  assert.deepEqual(structuredClone(replies[0]),[{type:"ready"},"tauri://localhost"]);
 
   const fallbackReplies=[];
   const fallbackCtx={
     window:{addEventListener(){}},
     parent:{postMessage:(data,target)=>{fallbackReplies.push([data,target]);}},
     document:{head:{append(){}},createElement:()=>({}),addEventListener(){}},
-    location:{origin:"http://127.0.0.1:43210",search:"?parent=https://evil.invalid"}
+    location:{origin:"http://127.0.0.1:43210",search:"?parent=https://evil.invalid"},
+    URLSearchParams
   };
   run("youtube-frame/frame.js",fallbackCtx);
   fallbackCtx.window.onYouTubeIframeAPIReady();
-  assert.deepEqual(fallbackReplies[0],[{type:"ready"},"http://tauri.localhost"]);
+  assert.deepEqual(structuredClone(fallbackReplies[0]),[{type:"ready"},"http://tauri.localhost"]);
+});
+
+test("youtube opens in audio-only mode, reveals when blocked, and collapses again on play",()=>{
+  const events={}, views=[];
+  let frame;
+  const classes=new Set();
+  const holder={
+    hidden:true,
+    classList:{
+      add:name=>classes.add(name),
+      remove:name=>classes.delete(name),
+      contains:name=>classes.has(name)
+    },
+    replaceChildren(node){frame=node;}
+  };
+  const context={
+    window:{addEventListener(key,fn){events[key]=fn;}},
+    document:{
+      createElement:()=>({remove(){},setAttribute(){},contentWindow:{postMessage(){}}}),
+      addEventListener(){},querySelectorAll:()=>[],querySelector:()=>null
+    },
+    MutationObserver:class {},$:()=>holder,setTimeout:()=>1,clearTimeout(){},
+    renderPlayback:(snap,err)=>views.push([snap && {...snap},err])
+  };
+  run("ui/youtube.js",context);
+  const yt=runInNewContext("youtube",context);
+  yt.open({title:"Audio Track",track_id:id},0.4);
+  assert.equal(holder.hidden,false);
+  assert.equal(classes.has("audio-only"),true);
+  events.message({source:frame.contentWindow,origin:bridge,data:{type:"blocked"}});
+  assert.equal(classes.has("audio-only"),false);
+  events.message({source:frame.contentWindow,origin:bridge,data:{type:"state",state:1,position:0,duration:100,volume:0.4}});
+  assert.equal(classes.has("audio-only"),true);
+  yt.close();
+  assert.equal(classes.has("audio-only"),false);
+  assert.equal(holder.hidden,true);
+});
+
+test("frame.js keeps requested volume despite stale YouTube getVolume and mutes at zero",()=>{
+  const events={}, replies=[], calls=[];
+  const parent={postMessage:(data)=>replies.push(data)};
+  const window={addEventListener(key,fn){events[key]=fn;}};
+  const document={hidden:false,head:{append(){}},createElement:()=>({}),addEventListener(key,fn){events[key]=fn;}};
+  let sdk;
+  const YT={Player:class {
+    constructor(_,options){sdk=options.events;}
+    getPlayerState(){return 1;} getCurrentTime(){return 0;} getDuration(){return 180;}
+    getVolume(){return 100;} isMuted(){return false;}
+    setVolume(v){calls.push(["vol",v]);}
+    mute(){calls.push(["mute"]);}
+    unMute(){calls.push(["unmute"]);}
+    pauseVideo(){} playVideo(){}
+  }};
+  window.YT=YT;
+  run("youtube-frame/frame.js",{window,parent,document,location:{origin:bridge},URLSearchParams,YT});
+  window.onYouTubeIframeAPIReady();
+  events.message({source:parent,origin:host,data:{type:"load",id,volume:0.25,position:0}});
+  sdk.onReady();
+  assert.equal(replies.at(-1).volume,0.25);
+  assert.deepEqual(calls.slice(0,2),[["unmute"],["vol",25]]);
+  events.message({source:parent,origin:host,data:{type:"volume",value:0}});
+  assert.equal(replies.at(-1).volume,0);
+  assert.deepEqual(calls.slice(-2),[["mute"],["vol",0]]);
 });

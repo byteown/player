@@ -645,6 +645,8 @@ async fn request_client<T: Send + 'static>(
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    #[cfg(feature = "spotify-playback")]
+    player_services::spotify::init_tls();
     let paths = std::env::args_os().skip(1).map(Into::into).collect();
     let audio = audio::Playback::start(paths).expect("Could not start local playback");
     tauri::Builder::default()

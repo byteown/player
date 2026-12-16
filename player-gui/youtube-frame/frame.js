@@ -26,15 +26,34 @@
   let player;
   let active = false;
   let initialized = false;
+  let desiredVolume = null;
   const send = (type, payload = {}) => parent.postMessage({type, ...payload}, parentOrigin);
+
+  function applyVolume(value) {
+    if (!Number.isFinite(value)) return;
+    const clamped = Math.max(0, Math.min(1, value));
+    desiredVolume = clamped;
+    if (!active || !player) return;
+    const pct = Math.round(clamped * 100);
+    if (pct <= 0) {
+      player.mute?.();
+      player.setVolume?.(0);
+    } else {
+      player.unMute?.();
+      player.setVolume?.(pct);
+    }
+  }
 
   function report() {
     if (!active) return;
+    const volume = desiredVolume !== null
+      ? desiredVolume
+      : (player.isMuted() ? 0 : player.getVolume() / 100);
     send("state", {
       state: player.getPlayerState(),
       position: player.getCurrentTime(),
       duration: player.getDuration(),
-      volume: player.isMuted() ? 0 : player.getVolume() / 100
+      volume
     });
   }
 
@@ -44,6 +63,7 @@
     if (data.type === "load" && !initialized && typeof data.id === "string" &&
         /^[a-zA-Z0-9_-]{11}$/.test(data.id) && window.YT?.Player) {
       initialized = true;
+      desiredVolume = Number.isFinite(data.volume) ? Math.max(0, Math.min(1, data.volume)) : null;
       player = new YT.Player("player", {
         width: "100%", height: "100%", videoId: data.id,
         playerVars: {origin: location.origin, controls: 1, playsinline: 1, autoplay: 0,
@@ -51,12 +71,16 @@
         events: {
           onReady() {
             active = true;
-            if (Number.isFinite(data.volume)) player.setVolume(Math.round(data.volume * 100));
+            if (desiredVolume !== null) applyVolume(desiredVolume);
             report();
             if (!document.hidden) player.playVideo();
           },
           onStateChange() {
-            if (document.hidden && player.getPlayerState() === 1) player.pauseVideo();
+            const st = player.getPlayerState();
+            if (st === 1) {
+              if (document.hidden) player.pauseVideo();
+              else if (desiredVolume !== null) applyVolume(desiredVolume);
+            }
             report();
           },
           onAutoplayBlocked() { send("blocked"); },
@@ -78,8 +102,7 @@
         break;
       case "volume":
         if (Number.isFinite(data.value) && data.value >= 0 && data.value <= 1) {
-          player.setVolume(Math.round(data.value * 100));
-          if (data.value > 0) player.unMute();
+          applyVolume(data.value);
           report();
         }
         break;

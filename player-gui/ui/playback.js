@@ -27,6 +27,13 @@ function setRangeProgress(input) {
   input.style.setProperty("--progress", pct.toFixed(2) + "%");
 }
 
+function currentVolume() {
+  const raw = flow
+    ? flow.volume
+    : (Number.isFinite(queueVolume) ? queueVolume : (localPlayback?.volume ?? localVolume.valueAsNumber));
+  return Number.isFinite(raw) ? Math.max(0, Math.min(1, raw)) : 1;
+}
+
 function renderPlayback(snapshot, error = "") {
   localPlayback = snapshot;
   if (flow) flowEvent(snapshot);
@@ -66,15 +73,15 @@ function renderPlayback(snapshot, error = "") {
     setRangeProgress(localSeek);
   }
   localText($("local-duration"), hasDuration ? localTime(duration) : "0:00");
-  if (Number.isFinite(snapshot?.volume)) {
+  if (hasTrack && Number.isFinite(snapshot?.volume)) {
     queueVolume = snapshot.volume;
     if (flow) flow.volume = snapshot.volume;
   }
-  const targetVol = Number.isFinite(snapshot?.volume)
+  const targetVol = hasTrack && Number.isFinite(snapshot?.volume)
     ? snapshot.volume
-    : (Number.isFinite(queueVolume) ? queueVolume : localVolume.valueAsNumber);
+    : currentVolume();
   if (!localVolume.matches(":active")) {
-    localVolume.value = Number.isFinite(targetVol) ? targetVol : 1;
+    localVolume.value = targetVol;
     setRangeProgress(localVolume);
   }
   localVolume.disabled = false;
@@ -91,15 +98,13 @@ async function playProvider(track, command, position = 0) {
   const previous = lastSwitch;
   lastSwitch = new Promise(resolve => { release = resolve; });
   youtube.close();
-  const volume = flow
-    ? flow.volume
-    : (Number.isFinite(queueVolume) ? queueVolume : (localPlayback?.volume ?? localVolume.valueAsNumber));
   renderPlayback(null, "Подключаем источник…");
   try {
     await previous;
     if (action !== playbackAction) return;
     await invoke("playback", { control: { type: "close" } });
     if (action !== playbackAction) return;
+    const volume = currentVolume();
     if (command === "youtube") {
       if (action === playbackAction && library) youtube.open(track, volume, position);
       return;
@@ -109,7 +114,13 @@ async function playProvider(track, command, position = 0) {
     const snapshot = await invoke("play_" + command, {
       trackId: track.track_id, title: track.title, position, login: queueOwner?.login
     });
-    if (action === playbackAction) renderPlayback(snapshot);
+    if (action !== playbackAction) return;
+    const desired = currentVolume();
+    if (Math.abs(desired - volume) > 0.001) {
+      snapshot.volume = desired;
+      void invoke("playback", { control: { type: "volume", value: desired } }).catch(() => {});
+    }
+    renderPlayback(snapshot);
   } catch (error) {
     if (action === playbackAction) renderPlayback({state:"error"}, String(error));
   } finally {
@@ -127,15 +138,19 @@ async function controlPlayback(type, value = {}) {
   }
   if (type === "volume" && Number.isFinite(value.value)) {
     const clamped = Math.max(0, Math.min(1, value.value));
-    value = { value: clamped };
     queueVolume = clamped;
     if (flow) flow.volume = clamped;
+    if (localPlayback) localPlayback.volume = clamped;
     if (clamped > 0) savedVolume = clamped;
     if (!localVolume.matches(":active")) {
       localVolume.value = clamped;
       setRangeProgress(localVolume);
     }
-    scheduleQueueSave();
+    if (typeof scheduleQueueSave === "function") scheduleQueueSave();
+    if (typeof updatePanel === "function") updatePanel();
+    if (youtube.active) youtube.send("volume", { value: clamped });
+    void invoke("playback", { control: { type: "volume", value: clamped } }).catch(() => {});
+    return;
   }
   if (type === "close") {
     if (flow) stopFlow();
@@ -220,8 +235,15 @@ localSeek.addEventListener("change", () => controlPlayback("seek", { seconds: lo
 let lastVolumeInputAt = 0;
 localVolume.addEventListener("input", () => {
   setRangeProgress(localVolume);
+  const clamped = Math.max(0, Math.min(1, localVolume.valueAsNumber));
+  if (Number.isFinite(clamped)) {
+    queueVolume = clamped;
+    if (flow) flow.volume = clamped;
+    if (localPlayback) localPlayback.volume = clamped;
+    if (clamped > 0) savedVolume = clamped;
+  }
   const now = Date.now();
-  if (playbackRequests === 0 && now - lastVolumeInputAt >= 80) {
+  if (now - lastVolumeInputAt >= 80) {
     lastVolumeInputAt = now;
     void controlPlayback("volume", { value: localVolume.valueAsNumber });
   }

@@ -552,6 +552,10 @@ fn service_playback_error(error: player_services::Error) -> &'static str {
     match error {
         player_services::Error::PlaybackDevice => "Не удалось открыть устройство вывода звука.",
         player_services::Error::TrackUnavailable => "Этот трек недоступен для воспроизведения.",
+        player_services::Error::AuthorizationRequired => "Подключи сервис заново в «Подключениях».",
+        player_services::Error::RateLimited { .. } => {
+            "Сервис временно ограничил запросы. Повтори позже."
+        }
         _ => "Воспроизведение прервалось.",
     }
 }
@@ -644,8 +648,7 @@ fn load_track(
             Err(error) => return Err(error),
         }
     }
-    let next = Player::from_track(path)?;
-    next.set_volume(volume);
+    let next = Player::from_track_with_volume(path, volume)?;
     if let Some(player) = current {
         if player.is_paused() {
             next.toggle_pause();

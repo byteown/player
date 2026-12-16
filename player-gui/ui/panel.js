@@ -66,9 +66,40 @@ function indexPanelTracks() {
   }
 }
 
+function syncRowPlayback(tr, activeKey) {
+  if (!tr) return;
+  if (activeKey === undefined) {
+    const active = playingTrack();
+    activeKey = active && !localPlayback?.finished ? sourceKey(active) : "";
+  }
+  const matches = Boolean(activeKey) && tr.dataset.sourceKey === activeKey;
+  const playing = matches && !localPlayback?.paused && localPlayback?.state === "playing";
+  const paused = matches && (localPlayback?.paused || localPlayback?.state === "loading" || localPlayback?.state === "buffering");
+  tr.dataset.playback = playing ? "playing" : paused ? "paused" : "";
+  const coverButton = tr.querySelector(".track-cover");
+  const overlay = tr.querySelector(".cover-play");
+  if (overlay) setButtonIcon(overlay, playing ? "pause" : "play");
+  if (coverButton) {
+    const verb = playing ? "Пауза"
+      : tr.dataset.embedded === "true" ? "Воспроизвести" : "Открыть в сервисе";
+    const text = verb + " «" + (tr.dataset.trackTitle || "") + "» · " + (tr.dataset.providerName || "");
+    coverButton.title = text;
+    coverButton.setAttribute("aria-label", text);
+  }
+}
+function syncTrackRowsPlayback() {
+  const tracks = $("tracks");
+  if (!tracks?.children) return;
+  const active = playingTrack();
+  const activeKey = active && !localPlayback?.finished ? sourceKey(active) : "";
+  for (const tr of tracks.children) syncRowPlayback(tr, activeKey);
+}
+
 function updatePanel() {
   const snapshot = localPlayback;
-  if (Number.isFinite(snapshot?.volume) && snapshot.volume > 0) savedVolume = snapshot.volume;
+  if (snapshot?.title && Number.isFinite(snapshot.volume) && snapshot.volume > 0) {
+    savedVolume = snapshot.volume;
+  }
   const track = playingTrack();
   const cover = $("playing-cover");
   const url = track?.cover || "artwork.svg";
@@ -85,7 +116,7 @@ function updatePanel() {
   $("panel-queue").hidden = !library;
   const muteButton = $("local-mute");
   if (muteButton) {
-    const vol = Number.isFinite(snapshot?.volume) ? snapshot.volume : queueVolume;
+    const vol = Number.isFinite(queueVolume) ? queueVolume : snapshot?.volume;
     const muted = Number.isFinite(vol) && vol <= 0;
     muteButton.disabled = localVolume.disabled;
     setButtonIcon(muteButton, muted ? "mute" : "volume");
@@ -103,10 +134,11 @@ function updatePanel() {
     const mode = queue.shuffle ? "Вперемешку" : "Очередь";
     localText($("local-status"),source+" · "+mode+" "+(queue.index+1)+"/"+queue.order.length);
   }
+  syncTrackRowsPlayback();
 }
 function toggleMute() {
   if (localVolume.disabled) return;
-  const current = Number.isFinite(localPlayback?.volume) ? localPlayback.volume : queueVolume;
+  const current = Number.isFinite(queueVolume) ? queueVolume : localPlayback?.volume;
   const value = current > 0 ? 0 : (savedVolume > 0 ? savedVolume : 1);
   if (current > 0) savedVolume = current;
   void controlPlayback("volume", { value });

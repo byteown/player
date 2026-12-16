@@ -396,4 +396,10 @@ mod tests {
         assert!(!report.changed);
         assert!(report.rate_limited.is_empty());
     }
+
+    #[cfg(feature = "spotify-playback")]
+    #[test]
+    fn spotify_tls_initializes_under_unified_features() {
+        player_services::spotify::init_tls();
+    }
 }

@@ -24,6 +24,7 @@ const youtube = (() => {
     clearTimeout(session.deadline);
     session.frame.remove();
     session = null;
+    holder.classList?.remove("audio-only");
     holder.hidden = true;
   }
 
@@ -55,6 +56,7 @@ const youtube = (() => {
     const snapshot = {source: "youtube", title: track.title, volume,
       state: "loading", paused: true, seekable: false, finished: false};
     session = {frame, id: track.track_id, position, snapshot, deadline: setTimeout(() => fail(-1), 25000)};
+    holder.classList?.add("audio-only");
     holder.hidden = false;
     holder.replaceChildren(frame);
     renderPlayback(snapshot);
@@ -69,6 +71,7 @@ const youtube = (() => {
       fail(data.code);
     } else if (data.type === "blocked") {
       clearTimeout(session.deadline);
+      holder.classList?.remove("audio-only");
       snapshot.message = "Нажми кнопку воспроизведения в плеере YouTube.";
       renderPlayback(snapshot);
     } else if (data.type === "state" && [-1, 0, 1, 2, 3, 5].includes(data.state)) {
@@ -79,7 +82,8 @@ const youtube = (() => {
       snapshot.paused = data.state !== 1;
       if (data.state === 1) {
         snapshot.message = "";
-        if (document.hidden || document.querySelector("dialog[open]")) send("pause");
+        holder.classList?.add("audio-only");
+        if (document.hidden || (!holder.classList?.contains("audio-only") && document.querySelector("dialog[open]"))) send("pause");
       }
       if (valid(data.position)) snapshot.position = data.position;
       if (valid(data.duration)) snapshot.duration = data.duration;
@@ -93,7 +97,7 @@ const youtube = (() => {
     if (document.hidden) send("pause");
   });
   const dialogs = new MutationObserver(() => {
-    if (document.querySelector("dialog[open]")) send("pause");
+    if (!holder.classList?.contains("audio-only") && document.querySelector("dialog[open]")) send("pause");
   });
   document.querySelectorAll("dialog").forEach(d => dialogs.observe(d, {attributeFilter:["open"]}));
   return {open, close, send, setOrigin, get active() { return Boolean(session); }};

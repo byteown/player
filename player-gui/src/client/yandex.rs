@@ -43,7 +43,11 @@ impl Client {
             "yandex/{}/{}/{}",
             self.base_url, session.login, effective_id
         );
-        let mut service = self.yandex.lock().map_err(|_| ClientError::Unexpected)?;
+        let mut service = self.yandex.lock().unwrap_or_else(|poisoned| {
+            let mut guard = poisoned.into_inner();
+            *guard = None;
+            guard
+        });
         if service
             .as_ref()
             .is_none_or(|provider| provider.scope != scope || provider.creds != creds)
@@ -68,6 +72,28 @@ impl Client {
         operation(&session, provider.creds.as_ref(), &mut provider.adapter)
     }
 
+    pub(super) fn clear_yandex_token(&self) {
+        let mut guard = self
+            .yandex_token
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        *guard = None;
+    }
+
+    fn cache_yandex_token(&self, adapter: &mut Yandex) {
+        #[cfg(feature = "yandex-playback")]
+        {
+            let token = adapter.access_token().ok();
+            let mut guard = self
+                .yandex_token
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            *guard = token;
+        }
+        #[cfg(not(feature = "yandex-playback"))]
+        let _ = adapter;
+    }
+
     pub fn yandex_status(&self) -> Result<ConnectionStatus, ClientError> {
         self.with_yandex(|session, creds, adapter| {
             let mode = if creds.is_some() {
@@ -75,7 +101,13 @@ impl Client {
             } else {
                 "browser_token"
             };
-            self.provider_status(session, adapter, creds, mode, provider_error)
+            let status = self.provider_status(session, adapter, creds, mode, provider_error)?;
+            if status.connected {
+                self.cache_yandex_token(adapter);
+            } else {
+                self.clear_yandex_token();
+            }
+            Ok(status)
         })
     }
 
@@ -108,7 +140,10 @@ impl Client {
         self.with_yandex(|_, _, adapter| {
             adapter
                 .complete_token_login(&access_token, expires_in)
-                .map(|_| self.clear_provider_cooldown(Service::YandexMusic))
+                .map(|_| {
+                    self.clear_provider_cooldown(Service::YandexMusic);
+                    self.cache_yandex_token(adapter);
+                })
                 .map_err(provider_error)
         })
     }
@@ -125,6 +160,7 @@ impl Client {
             |_, _, adapter| match adapter.finish_connect(Duration::ZERO) {
                 Ok(_) => {
                     self.clear_provider_cooldown(Service::YandexMusic);
+                    self.cache_yandex_token(adapter);
                     Ok(true)
                 }
                 Err(Error::PendingAuthorization) => Ok(false),
@@ -152,13 +188,18 @@ impl Client {
     pub fn yandex_import(&self) -> Result<(), ClientError> {
         self.clear_provider_cooldown(Service::YandexMusic);
         self.with_yandex(|session, _, adapter| {
-            self.import_provider(
-                session,
-                adapter,
-                provider_error,
-                ClientError::YandexConflict,
-            )
-            .map(|_| ())
+            let result = self
+                .import_provider(
+                    session,
+                    adapter,
+                    provider_error,
+                    ClientError::YandexConflict,
+                )
+                .map(|_| ());
+            if result.is_ok() {
+                self.cache_yandex_token(adapter);
+            }
+            result
         })
     }
 
@@ -166,9 +207,13 @@ impl Client {
         self.with_yandex(|session, _, adapter| {
             match adapter.restore() {
                 Ok(Some(_)) => {}
-                Ok(None) | Err(Error::AuthorizationRequired) => return Ok(None),
+                Ok(None) | Err(Error::AuthorizationRequired) => {
+                    self.clear_yandex_token();
+                    return Ok(None);
+                }
                 Err(error) => return Err(provider_error(error)),
             }
+            self.cache_yandex_token(adapter);
             self.import_provider(
                 session,
                 adapter,
@@ -180,6 +225,7 @@ impl Client {
     }
     pub fn yandex_disconnect(&self) -> Result<(), ClientError> {
         self.with_yandex(|session, _, adapter| {
+            self.clear_yandex_token();
             self.disconnect_provider(session, adapter, provider_error)
         })
     }
@@ -190,22 +236,29 @@ impl Client {
         id: &str,
         position: Duration,
     ) -> Result<Box<dyn player_services::PlaybackSession>, ClientError> {
-        self.with_yandex(|_, _, adapter| {
-            use player_services::Playback;
-            adapter
-                .restore()
-                .map_err(provider_error)?
-                .ok_or(ClientError::YandexDisconnected)?;
-            adapter
-                .start(
-                    &player_library::SourceId::Remote {
-                        service: Service::YandexMusic,
-                        track_id: id.into(),
-                    },
-                    position,
-                )
-                .map_err(provider_error)
-        })
+        let cached = self
+            .yandex_token
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone();
+        let token = match cached {
+            Some(token) => token,
+            None => self.with_yandex(|_, _, adapter| {
+                adapter
+                    .restore()
+                    .map_err(provider_error)?
+                    .ok_or(ClientError::YandexDisconnected)?;
+                let token = adapter.access_token().map_err(provider_error)?;
+                let mut guard = self
+                    .yandex_token
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                *guard = Some(token.clone());
+                Ok(token)
+            })?,
+        };
+        player_services::yandex::start_with_token(token, id.to_owned(), position)
+            .map_err(provider_error)
     }
 }
 
