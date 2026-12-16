@@ -40,7 +40,17 @@ desktop-file-validate "$desktop"
 grep -Fx 'Exec=player-gui' "$desktop"
 grep -Fx 'Icon=player-gui' "$desktop"
 test -x "$usr/bin/player-gui"
-cmp "$release/player-gui" "$usr/bin/player-gui"
+# Tauri patches one fixed-width bundle tag in the packaged ELF only.
+node - "$release/player-gui" "$usr/bin/player-gui" <<'JS'
+const {readFileSync}=require("node:fs");
+const assert=require("node:assert/strict");
+const expected=readFileSync(process.argv[2]);
+const tag="__TAURI_BUNDLE_TYPE_VAR_UNK";
+const offset=expected.indexOf(tag);
+assert.ok(offset>=0 && expected.lastIndexOf(tag)===offset,"Expected one Tauri bundle tag");
+expected.write("DEB",offset+tag.length-3,"ascii");
+assert.ok(expected.equals(readFileSync(process.argv[3])),"Packaged binary differs from release");
+JS
 cmp "$root/player-gui/icons/icon.png" "$usr/share/icons/hicolor/32x32/apps/player-gui.png"
 for asset in index.html frame.js frame.css; do
     cmp "$root/player-gui/youtube-frame/$asset" "$usr/lib/Player/youtube-frame/$asset"
