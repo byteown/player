@@ -7,6 +7,10 @@ const run=promisify(execFile);
 async function sample(pid) {
   // Only process identifiers and resource counters, never command lines.
   assert.ok(Number.isInteger(pid) && pid>0);
+  if(process.platform==="linux") {
+    const {linuxSample}=await import("./linux-resources.mjs");
+    return linuxSample(pid);
+  }
   const script=`
     $tree=@(${pid})
     $processes=Get-CimInstance Win32_Process -Property ProcessId,ParentProcessId
@@ -22,9 +26,9 @@ async function sample(pid) {
   return {...JSON.parse(stdout),at:performance.now()};
 }
 function report(label,a,b) {
-  const cpu=100000*(b.cpu-a.cpu)/(b.at-a.at)/b.cores;
+  const cpu=b.total ? 100*(b.cpu-a.cpu)/(b.total-a.total) : 100000*(b.cpu-a.cpu)/(b.at-a.at)/b.cores;
   console.log(label,JSON.stringify({seconds:Math.round((b.at-a.at)/1000),cpuPercent:+cpu.toFixed(2),
-    processes:b.count,privateMiB:b.mib,handles:b.handles}));
+    processes:b.count,[b.total?"rssSumMiB":"privateMiB"]:b.mib,handles:b.handles}));
 }
 
 export async function measurePlayback(pid,evaluate,audio) {
@@ -60,5 +64,5 @@ export async function measurePlayback(pid,evaluate,audio) {
   await evaluate("controlPlayback('close')");
   await delay(8000);
   const end=await sample(pid);
-  console.log("after close",JSON.stringify({privateMiB:end.mib,handles:end.handles,processes:end.count}));
+  console.log("after close",JSON.stringify({[end.total?"rssSumMiB":"privateMiB"]:end.mib,handles:end.handles,processes:end.count}));
 }

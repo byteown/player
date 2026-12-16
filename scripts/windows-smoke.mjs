@@ -1,3 +1,4 @@
+import {registerWav} from "./audio-fixture.mjs";
 import assert from "node:assert/strict";
 import {spawn} from "node:child_process";
 import {once} from "node:events";
@@ -272,22 +273,7 @@ try {
   if (process.argv.includes("--mixed") || process.argv.includes("--soak") || process.argv.includes("--wav")) {
     // Pretend the native file chooser registered a silent PCM fixture.
     // These paths only exist inside this run's isolated temporary directory.
-    const {DatabaseSync} = await import("node:sqlite");
-    const file=path.join(dir,"silence.wav");
-    const id="a".repeat(32);
-    const wav=Buffer.alloc(44+44100*2*2*3);
-    wav.write("RIFF"); wav.writeUInt32LE(wav.length-8,4);
-    wav.write("WAVEfmt ",8); wav.writeUInt32LE(16,16);
-    wav.writeUInt16LE(1,20); wav.writeUInt16LE(2,22);
-    wav.writeUInt32LE(44100,24); wav.writeUInt32LE(176400,28);
-    wav.writeUInt16LE(4,32); wav.writeUInt16LE(16,34);
-    wav.write("data",36); wav.writeUInt32LE(wav.length-44,40);
-    await fs.writeFile(file,wav);
-    const db = new DatabaseSync(path.join(dir,"guest.playback.sqlite3"),{open:true});
-    try {
-      db.prepare("INSERT INTO queue_files(scope,id,path) VALUES(?,?,?)").run(origin+"/\n"+account.login,id,file);
-    } finally { db.close(); }
-    const audio = {service:"local",track_id:id,title:"silence.wav"};
+    const audio=await registerWav(dir,origin+"/\n"+account.login);
     playFixture=async()=>{
       await evaluate("(()=>{queue.clear();queue.add(["+JSON.stringify(audio)+"]);startEntry(queue.order[0]);return true;})()");
       await waitFor(()=>evaluate("localPlayback?.source==='local' && localPlayback.state==='playing' && localPlayback.position>0"));
@@ -368,11 +354,7 @@ try {
     assert.equal(await evaluate("queue.order.length"),0);
     console.log("Guest library and queue isolated");
     if (process.argv.includes("--wav")) {
-      const {DatabaseSync}=await import("node:sqlite");
-      const db=new DatabaseSync(path.join(dir,"guest.playback.sqlite3"));
-      try {
-        db.prepare("INSERT INTO queue_files(scope,id,path) VALUES(?,?,?)").run("guest","a".repeat(32),path.join(dir,"silence.wav"));
-      } finally { db.close(); }
+      await registerWav(dir,"guest");
       await playFixture();
       await evaluate("flushQueue()");
       await restartClient();

@@ -1,4 +1,4 @@
-// Executed inside a disposable WebView2 test profile via windows-smoke.mjs.
+// Executed inside disposable WebView2 or WebKitGTK profiles.
 // This deliberately separates projection/layout time from network and native IPC.
 export async function measureLibrary(size) {
   const prior = library;
