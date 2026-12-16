@@ -44,6 +44,20 @@
         <button id="toggle-auth" class="plain auth-toggle" type="button">Создать аккаунт</button>
         <button id="continue-guest" class="secondary" type="button">Пользоваться без аккаунта</button>
       </div>
+      <details id="signin-server" class="server-config">
+        <summary>Сервер: <span id="signin-server-label"></span></summary>
+        <div class="server-panel">
+          <label>Адрес сервера
+            <input id="signin-server-url" type="url" placeholder="https://music.example.com" maxlength="256">
+          </label>
+          <div class="server-actions">
+            <button id="signin-server-check" class="secondary compact" type="button">Проверить</button>
+            <button id="signin-server-save" class="primary compact" type="button">Сохранить</button>
+            <button id="signin-server-reset" class="plain compact" type="button">По умолчанию</button>
+          </div>
+          <p id="signin-server-message" class="form-message" role="status" hidden></p>
+        </div>
+      </details>
     </div>
   </section>
 
@@ -185,6 +199,22 @@
     </form>
     <p id="settings-account" class="settings-account"></p>
     <p id="settings-local-note" class="dialog-copy" hidden>Твои гостевые лайки останутся в библиотеке на этом устройстве.</p>
+    <section id="settings-server" class="server-settings">
+      <h3>Сервер синхронизации</h3>
+      <p id="settings-server-label" class="dialog-copy"></p>
+      <div id="settings-server-form" class="server-panel" hidden>
+        <label>Адрес сервера
+          <input id="settings-server-url" type="url" placeholder="https://music.example.com" maxlength="256">
+        </label>
+        <div class="server-actions">
+          <button id="settings-server-check" class="secondary compact" type="button">Проверить</button>
+          <button id="settings-server-save" class="primary compact" type="button">Сохранить</button>
+          <button id="settings-server-reset" class="plain compact" type="button">По умолчанию</button>
+        </div>
+      </div>
+      <p id="settings-server-note" class="dialog-copy" hidden></p>
+      <p id="settings-server-message" class="form-message" role="status" hidden></p>
+    </section>
     <div id="settings-auth" class="dialog-actions" hidden>
       <button id="settings-signin" class="secondary" type="button">Войти</button>
       <button id="settings-register" class="primary" type="button">Создать аккаунт</button>

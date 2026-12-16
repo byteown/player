@@ -105,6 +105,9 @@ pub enum ClientError {
     SignedOut,
     SessionStorage,
     AccountStorage,
+    InvalidServerUrl,
+    ServerLocked,
+    ServerSignOutRequired,
     SpotifyConfiguration,
     SpotifyDisconnected,
     SpotifyUnavailable,
@@ -560,6 +563,12 @@ impl Client {
             validate_status(status)?;
         }
         Ok(status == 409)
+    }
+
+    pub fn is_signed_in(&self) -> bool {
+        self.session
+            .lock()
+            .is_ok_and(|current| current.as_ref().is_some_and(|s| !s.expired()))
     }
 
     pub fn playback_scope(&self, login: &str) -> Result<String, ClientError> {

@@ -21,6 +21,9 @@ const errors = {
   signed_out: "Сессия истекла. Войди снова.",
   session_storage: "Не удалось получить доступ к системному хранилищу учётных данных. Проверь, что оно доступно и разблокировано.",
   account_storage: "Не удалось открыть хранилище изменений. Проверь доступ к папке данных Player.",
+  invalid_server_url: "Укажи адрес HTTPS или локальный HTTP (127.0.0.1 / localhost).",
+  server_locked: "Адрес сервера задан переменной PLAYER_GUI_SERVER_URL.",
+  server_sign_out_required: "Чтобы сменить сервер, сначала выйди из аккаунта.",
   spotify_configuration: "Укажи Client ID Spotify в настройках запуска Player.",
   spotify_disconnected: "Spotify не подключён или авторизация прервана.",
   spotify_unavailable: "Не удалось связаться со Spotify или прочитать библиотеку.",
@@ -59,11 +62,99 @@ let returningToGuest = false;
 const embeddedProviders = new Set();
 const providerCommands = { spotify: "spotify", yandex_music: "yandex", youtube: "youtube" };
 for (const [service, command] of Object.entries(providerCommands)) {
-  invoke(command + "_embedded_available").then((available) => {
-    if (available) embeddedProviders.add(service);
+  invoke(command + "_embedded_available").then(async (available) => {
+    if (available) {
+      embeddedProviders.add(service);
+      if (service === "youtube") {
+        const origin = await invoke("youtube_frame_origin").catch(() => null);
+        if (origin) youtube.setOrigin(origin);
+      }
+    }
     if (library) render();
   }).catch(() => {});
 }
+
+const defaultServerUrl = "http://127.0.0.1:8080";
+let serverStatus = { url: defaultServerUrl, locked: false };
+
+function setServerMessage(id, text = "", ok = false) {
+  const element = $(id);
+  element.toggleAttribute("data-ok", ok);
+  message(id, text);
+}
+
+function renderServerConfig(status = serverStatus) {
+  serverStatus = status;
+  $("signin-server-label").textContent = status.url;
+  $("settings-server-label").textContent = status.locked
+    ? status.url + " (задан при запуске)" : status.url;
+  const signinInput = $("signin-server-url");
+  if (document.activeElement !== signinInput) signinInput.value = status.url;
+  for (const id of ["signin-server-url", "signin-server-save", "signin-server-reset"]) {
+    $(id).disabled = status.locked;
+  }
+  $("signin-server-reset").hidden = status.locked || status.url === defaultServerUrl;
+  if (status.locked) setServerMessage("signin-server-message", errors.server_locked);
+
+  const canEditInSettings = !status.locked && guestMode;
+  $("settings-server-form").hidden = !canEditInSettings;
+  const settingsInput = $("settings-server-url");
+  if (canEditInSettings && document.activeElement !== settingsInput) settingsInput.value = status.url;
+  $("settings-server-reset").hidden = !canEditInSettings || status.url === defaultServerUrl;
+  const note = $("settings-server-note");
+  note.hidden = canEditInSettings;
+  if (!canEditInSettings) {
+    note.textContent = status.locked ? errors.server_locked : errors.server_sign_out_required;
+  }
+}
+
+async function loadServerConfig() {
+  try {
+    renderServerConfig(await invoke("server_config"));
+  } catch {
+    renderServerConfig(serverStatus);
+  }
+}
+
+function bindServerControls(prefix) {
+  const input = $(prefix + "-server-url");
+  const check = $(prefix + "-server-check");
+  const save = $(prefix + "-server-save");
+  const reset = $(prefix + "-server-reset");
+  const msgId = prefix + "-server-message";
+
+  async function runServerAction(action) {
+    for (const btn of [check, save, reset]) btn.disabled = true;
+    setServerMessage(msgId);
+    try {
+      await action();
+    } catch (error) {
+      setServerMessage(msgId, errors[error] ?? errors.unexpected);
+    } finally {
+      check.disabled = false;
+      save.disabled = serverStatus.locked;
+      reset.disabled = serverStatus.locked;
+    }
+  }
+
+  check.addEventListener("click", () => runServerAction(async () => {
+    const candidate = input.value.trim() || serverStatus.url;
+    const healthy = await invoke("check_server_health", { url: candidate });
+    setServerMessage(msgId, healthy ? "Сервер доступен." : "Сервер ответил ошибкой.", healthy);
+  }));
+  save.addEventListener("click", () => runServerAction(async () => {
+    const updated = await invoke("set_server_url", { url: input.value });
+    renderServerConfig(updated);
+    setServerMessage(msgId, "Адрес сервера сохранён.", true);
+  }));
+  reset.addEventListener("click", () => runServerAction(async () => {
+    const updated = await invoke("set_server_url", { url: defaultServerUrl });
+    renderServerConfig(updated);
+    setServerMessage(msgId, "Восстановлен адрес по умолчанию.", true);
+  }));
+}
+bindServerControls("signin");
+bindServerControls("settings");
 
 function message(id, text = "") {
   const element = $(id);
@@ -102,6 +193,8 @@ function showSignin(text = "", createAccount = false, fromGuest = false) {
   renderPlayback(localPlayback);
   $("continue-guest").textContent = fromGuest ? "Вернуться к гостевой библиотеке" : "Пользоваться без аккаунта";
   setRegistration(createAccount);
+  setServerMessage("signin-server-message", serverStatus.locked ? errors.server_locked : "");
+  renderServerConfig(serverStatus);
   message("signin-error", text);
   signinForm.elements.login.focus();
 }
@@ -366,6 +459,9 @@ $("open-settings").addEventListener("click", () => {
   $("settings-auth").hidden = !guestMode;
   $("signout").hidden = guestMode;
   $("open-connections").hidden = guestMode;
+  setServerMessage("settings-server-message");
+  renderServerConfig(serverStatus);
+  void loadServerConfig();
   settingsDialog.showModal();
 });
 $("settings-signin").addEventListener("click", () => {
@@ -555,6 +651,7 @@ setInterval(() => {
 }, 12_000);
 
 async function restoreStartup() {
+  await loadServerConfig();
   try {
     if (await invoke("guest_active")) {
       showLibrary("Без аккаунта", await invoke("enter_guest", { confirmed: false }), true);

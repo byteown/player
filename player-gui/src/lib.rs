@@ -9,6 +9,7 @@ mod media_keys;
 mod media_keys;
 mod outbox;
 mod queue_store;
+mod server_config;
 mod session_vault;
 mod youtube_frame;
 
@@ -20,12 +21,13 @@ use tauri_plugin_opener::OpenerExt;
 
 use crate::client::{Change, Changed, Client, ClientError, LibraryView, Service};
 use crate::guest::Guest;
+use crate::server_config::ServerManager;
 use queue_store::{QueueStore, SavedQueue};
 
 async fn queue_scope(app: &AppHandle, login: Option<String>) -> Result<String, ClientError> {
     match login {
         Some(name) => {
-            request(app.state::<Arc<Client>>(), move |client| {
+            request_client(app.state::<Arc<ServerManager>>(), move |client| {
                 client.playback_scope(&name)
             })
             .await
@@ -125,36 +127,59 @@ async fn playback(
 
 #[tauri::command]
 async fn sign_in(
-    client: State<'_, Arc<Client>>,
+    server: State<'_, Arc<ServerManager>>,
     login: String,
     password: String,
 ) -> Result<LibraryView, ClientError> {
-    request(client, move |client| client.sign_in(login, password)).await
+    request_client(server, move |client| client.sign_in(login, password)).await
 }
 
 #[tauri::command]
 async fn register_account(
-    client: State<'_, Arc<Client>>,
+    server: State<'_, Arc<ServerManager>>,
     login: String,
     password: String,
 ) -> Result<LibraryView, ClientError> {
-    request(client, move |client| client.register(login, password)).await
+    request_client(server, move |client| client.register(login, password)).await
 }
 
 #[tauri::command]
 async fn restore_session(
-    client: State<'_, Arc<Client>>,
+    server: State<'_, Arc<ServerManager>>,
 ) -> Result<Option<client::RestoredSession>, ClientError> {
-    request(client, Client::restore).await
+    request_client(server, Client::restore).await
+}
+
+#[tauri::command]
+async fn server_config(
+    server: State<'_, Arc<ServerManager>>,
+) -> Result<server_config::ServerStatus, ClientError> {
+    request(server, |manager| Ok(manager.status())).await
+}
+
+#[tauri::command]
+async fn set_server_url(
+    server: State<'_, Arc<ServerManager>>,
+    url: String,
+) -> Result<server_config::ServerStatus, ClientError> {
+    request(server, move |manager| manager.set_url(&url)).await
+}
+
+#[tauri::command]
+async fn check_server_health(
+    server: State<'_, Arc<ServerManager>>,
+    url: Option<String>,
+) -> Result<bool, ClientError> {
+    request(server, move |manager| manager.check_health(url.as_deref())).await
 }
 
 #[tauri::command]
 async fn flow_candidates(
-    client: State<'_, Arc<Client>>,
+    server: State<'_, Arc<ServerManager>>,
     service: Service,
     query: String,
 ) -> Result<Vec<player_library::Track>, ClientError> {
-    request(client, move |client| match service {
+    request_client(server, move |client| match service {
         Service::YouTube => client.youtube_candidates(&query),
         Service::YandexMusic if cfg!(feature = "yandex-playback") => {
             client.yandex_candidates(&query)
@@ -166,76 +191,82 @@ async fn flow_candidates(
 
 #[tauri::command]
 async fn spotify_status(
-    client: State<'_, Arc<Client>>,
+    server: State<'_, Arc<ServerManager>>,
 ) -> Result<client::ConnectionStatus, ClientError> {
-    request(client, Client::spotify_status).await
+    request_client(server, Client::spotify_status).await
 }
 
 #[tauri::command]
-async fn spotify_begin(app: AppHandle, client: State<'_, Arc<Client>>) -> Result<(), ClientError> {
-    let url = request(client.clone(), Client::spotify_begin).await?;
+async fn spotify_begin(
+    app: AppHandle,
+    server: State<'_, Arc<ServerManager>>,
+) -> Result<(), ClientError> {
+    let url = request_client(server.clone(), Client::spotify_begin).await?;
     if app.opener().open_url(url.as_str(), None::<&str>).is_err() {
-        let _ = request(client, Client::spotify_cancel).await;
+        let _ = request_client(server, Client::spotify_cancel).await;
         return Err(ClientError::SpotifyUnavailable);
     }
     Ok(())
 }
 
 #[tauri::command]
-async fn spotify_finish(client: State<'_, Arc<Client>>) -> Result<bool, ClientError> {
-    request(client, Client::spotify_finish).await
+async fn spotify_finish(server: State<'_, Arc<ServerManager>>) -> Result<bool, ClientError> {
+    request_client(server, Client::spotify_finish).await
 }
 
 #[tauri::command]
-async fn spotify_cancel(client: State<'_, Arc<Client>>) -> Result<(), ClientError> {
-    request(client, Client::spotify_cancel).await
+async fn spotify_cancel(server: State<'_, Arc<ServerManager>>) -> Result<(), ClientError> {
+    request_client(server, Client::spotify_cancel).await
 }
 
 #[tauri::command]
-async fn spotify_import(client: State<'_, Arc<Client>>) -> Result<(), ClientError> {
-    request(client, Client::spotify_import).await
+async fn spotify_import(server: State<'_, Arc<ServerManager>>) -> Result<(), ClientError> {
+    request_client(server, Client::spotify_import).await
 }
 
 #[tauri::command]
-async fn spotify_disconnect(client: State<'_, Arc<Client>>) -> Result<(), ClientError> {
-    request(client, Client::spotify_disconnect).await
+async fn spotify_disconnect(server: State<'_, Arc<ServerManager>>) -> Result<(), ClientError> {
+    request_client(server, Client::spotify_disconnect).await
 }
 
 #[tauri::command]
 async fn youtube_status(
-    client: State<'_, Arc<Client>>,
+    server: State<'_, Arc<ServerManager>>,
 ) -> Result<client::ConnectionStatus, ClientError> {
-    request(client, Client::youtube_status).await
+    request_client(server, Client::youtube_status).await
 }
 
 #[tauri::command]
-async fn youtube_begin(app: AppHandle, client: State<'_, Arc<Client>>) -> Result<(), ClientError> {
-    let url = request(client.clone(), Client::youtube_begin).await?;
+async fn youtube_begin(
+    app: AppHandle,
+    server: State<'_, Arc<ServerManager>>,
+) -> Result<(), ClientError> {
+    let url = request_client(server.clone(), Client::youtube_begin).await?;
     if app.opener().open_url(url.as_str(), None::<&str>).is_err() {
-        let _ = request(client, Client::youtube_cancel).await;
+        let _ = request_client(server, Client::youtube_cancel).await;
         return Err(ClientError::YoutubeUnavailable);
     }
     Ok(())
 }
 
 #[tauri::command]
-async fn youtube_finish(client: State<'_, Arc<Client>>) -> Result<bool, ClientError> {
-    request(client, Client::youtube_finish).await
+async fn youtube_finish(server: State<'_, Arc<ServerManager>>) -> Result<bool, ClientError> {
+    request_client(server, Client::youtube_finish).await
 }
 
 #[tauri::command]
-async fn youtube_cancel(client: State<'_, Arc<Client>>) -> Result<(), ClientError> {
-    request(client, Client::youtube_cancel).await
+async fn youtube_cancel(server: State<'_, Arc<ServerManager>>) -> Result<(), ClientError> {
+    request_client(server, Client::youtube_cancel).await
 }
 
 #[tauri::command]
-async fn youtube_import(client: State<'_, Arc<Client>>) -> Result<(), ClientError> {
-    request(client, Client::youtube_import).await
+async fn youtube_import(server: State<'_, Arc<ServerManager>>) -> Result<(), ClientError> {
+    request_client(server, Client::youtube_import).await
 }
 
 #[tauri::command]
-async fn youtube_disconnect(client: State<'_, Arc<Client>>) -> Result<(), ClientError> {
-    request(client, Client::youtube_disconnect).await
+async fn youtube_disconnect(server: State<'_, Arc<ServerManager>>) -> Result<(), ClientError> {
+    request_client(server, Client::youtube_disconnect).await
 }
 
 #[tauri::command]
@@ -246,7 +277,7 @@ fn spotify_embedded_available() -> bool {
 #[tauri::command]
 async fn play_spotify(
     player: State<'_, audio::Playback>,
-    client: State<'_, Arc<Client>>,
+    server: State<'_, Arc<ServerManager>>,
     track_id: String,
     title: String,
     position: f64,
@@ -255,7 +286,7 @@ async fn play_spotify(
     {
         let position = std::time::Duration::try_from_secs_f64(position)
             .map_err(|_| "Некорректная позиция.")?;
-        let client = Arc::clone(client.inner());
+        let client = server.client();
         player
             .open_service(
                 player_library::Service::Spotify,
@@ -273,49 +304,49 @@ async fn play_spotify(
     }
     #[cfg(not(feature = "spotify-playback"))]
     {
-        let _ = (player, client, track_id, title, position);
+        let _ = (player, server, track_id, title, position);
         Err("В этой сборке встроенный плеер Spotify недоступен.")
     }
 }
 
 #[tauri::command]
 async fn yandex_status(
-    client: State<'_, Arc<Client>>,
+    server: State<'_, Arc<ServerManager>>,
 ) -> Result<client::ConnectionStatus, ClientError> {
-    request(client, Client::yandex_status).await
+    request_client(server, Client::yandex_status).await
 }
 
 #[tauri::command]
 async fn yandex_begin(
     app: AppHandle,
-    client: State<'_, Arc<Client>>,
+    server: State<'_, Arc<ServerManager>>,
 ) -> Result<String, ClientError> {
-    let (url, user_code) = request(client.clone(), Client::yandex_begin).await?;
+    let (url, user_code) = request_client(server.clone(), Client::yandex_begin).await?;
     if app.opener().open_url(url.as_str(), None::<&str>).is_err() {
-        let _ = request(client, Client::yandex_cancel).await;
+        let _ = request_client(server, Client::yandex_cancel).await;
         return Err(ClientError::YandexUnavailable);
     }
     Ok(user_code)
 }
 
 #[tauri::command]
-async fn yandex_finish(client: State<'_, Arc<Client>>) -> Result<bool, ClientError> {
-    request(client, Client::yandex_finish).await
+async fn yandex_finish(server: State<'_, Arc<ServerManager>>) -> Result<bool, ClientError> {
+    request_client(server, Client::yandex_finish).await
 }
 
 #[tauri::command]
-async fn yandex_cancel(client: State<'_, Arc<Client>>) -> Result<(), ClientError> {
-    request(client, Client::yandex_cancel).await
+async fn yandex_cancel(server: State<'_, Arc<ServerManager>>) -> Result<(), ClientError> {
+    request_client(server, Client::yandex_cancel).await
 }
 
 #[tauri::command]
-async fn yandex_import(client: State<'_, Arc<Client>>) -> Result<(), ClientError> {
-    request(client, Client::yandex_import).await
+async fn yandex_import(server: State<'_, Arc<ServerManager>>) -> Result<(), ClientError> {
+    request_client(server, Client::yandex_import).await
 }
 
 #[tauri::command]
-async fn yandex_disconnect(client: State<'_, Arc<Client>>) -> Result<(), ClientError> {
-    request(client, Client::yandex_disconnect).await
+async fn yandex_disconnect(server: State<'_, Arc<ServerManager>>) -> Result<(), ClientError> {
+    request_client(server, Client::yandex_disconnect).await
 }
 
 #[tauri::command]
@@ -326,13 +357,13 @@ fn yandex_embedded_available() -> bool {
 #[tauri::command]
 async fn play_yandex(
     player: State<'_, audio::Playback>,
-    client: State<'_, Arc<Client>>,
+    server: State<'_, Arc<ServerManager>>,
     track_id: String,
     title: String,
 ) -> Result<audio::Snapshot, &'static str> {
     #[cfg(feature = "yandex-playback")]
     {
-        let client = Arc::clone(client.inner());
+        let client = server.client();
         player
             .open_service(
                 player_library::Service::YandexMusic,
@@ -350,18 +381,18 @@ async fn play_yandex(
     }
     #[cfg(not(feature = "yandex-playback"))]
     {
-        let _ = (player, client, track_id, title);
+        let _ = (player, server, track_id, title);
         Err("В этой сборке встроенный плеер Яндекс Музыки недоступен.")
     }
 }
 
 #[tauri::command]
 async fn sign_out(
-    client: State<'_, Arc<Client>>,
+    server: State<'_, Arc<ServerManager>>,
     audio: State<'_, audio::Playback>,
 ) -> Result<(), ClientError> {
     let _ = audio.close_service().await;
-    request(client, Client::sign_out).await
+    request_client(server, Client::sign_out).await
 }
 
 #[tauri::command]
@@ -384,7 +415,7 @@ async fn leave_guest(guest: State<'_, Arc<Guest>>) -> Result<(), ClientError> {
 
 #[tauri::command]
 async fn library(
-    client: State<'_, Arc<Client>>,
+    server: State<'_, Arc<ServerManager>>,
     guest: State<'_, Arc<Guest>>,
     local: bool,
     force: Option<bool>,
@@ -393,7 +424,7 @@ async fn library(
     if local {
         request(guest, Guest::library).await.map(Some)
     } else {
-        request(client, move |client| {
+        request_client(server, move |client| {
             client.library(force.unwrap_or(false), revision)
         })
         .await
@@ -402,7 +433,7 @@ async fn library(
 
 #[tauri::command]
 async fn set_library_sort(
-    client: State<'_, Arc<Client>>,
+    server: State<'_, Arc<ServerManager>>,
     guest: State<'_, Arc<Guest>>,
     local: bool,
     sort: player_library::Sort,
@@ -410,26 +441,26 @@ async fn set_library_sort(
     if local {
         request(guest, move |guest| guest.sort(sort)).await
     } else {
-        request(client, move |client| client.sort(sort)).await
+        request_client(server, move |client| client.sort(sort)).await
     }
 }
 
 #[tauri::command]
 async fn music_library(
-    client: State<'_, Arc<Client>>,
+    server: State<'_, Arc<ServerManager>>,
     guest: State<'_, Arc<Guest>>,
     local: bool,
 ) -> Result<player_library::Library, ClientError> {
     if local {
         request(guest, Guest::music_library).await
     } else {
-        request(client, Client::music_library).await
+        request_client(server, Client::music_library).await
     }
 }
 
 #[tauri::command]
 async fn add_track(
-    client: State<'_, Arc<Client>>,
+    server: State<'_, Arc<ServerManager>>,
     guest: State<'_, Arc<Guest>>,
     local: bool,
     revision: i64,
@@ -438,28 +469,28 @@ async fn add_track(
     artist: String,
 ) -> Result<Changed, ClientError> {
     let track = links::from_link(&link, &title, &artist)?;
-    change_library(client, guest, local, revision, Change::Like { track }).await
+    change_library(server, guest, local, revision, Change::Like { track }).await
 }
 
 #[tauri::command]
 async fn set_hidden(
-    client: State<'_, Arc<Client>>,
+    server: State<'_, Arc<ServerManager>>,
     sources: Vec<player_library::SourceId>,
     hidden: bool,
 ) -> Result<Vec<player_library::SourceId>, ClientError> {
-    request(client, move |client| client.set_hidden(sources, hidden)).await
+    request_client(server, move |client| client.set_hidden(sources, hidden)).await
 }
 
 #[tauri::command]
 async fn like_source(
-    client: State<'_, Arc<Client>>,
+    server: State<'_, Arc<ServerManager>>,
     revision: i64,
     track: client::Track,
 ) -> Result<Changed, ClientError> {
     if !track.is_valid() {
         return Err(ClientError::InvalidTrack);
     }
-    request(client, move |client| {
+    request_client(server, move |client| {
         client.change(revision, Change::Like { track })
     })
     .await
@@ -467,7 +498,7 @@ async fn like_source(
 
 #[tauri::command]
 async fn remove_track(
-    client: State<'_, Arc<Client>>,
+    server: State<'_, Arc<ServerManager>>,
     guest: State<'_, Arc<Guest>>,
     local: bool,
     revision: i64,
@@ -475,7 +506,7 @@ async fn remove_track(
     track_id: String,
 ) -> Result<Changed, ClientError> {
     change_library(
-        client,
+        server,
         guest,
         local,
         revision,
@@ -485,7 +516,7 @@ async fn remove_track(
 }
 
 async fn change_library(
-    client: State<'_, Arc<Client>>,
+    server: State<'_, Arc<ServerManager>>,
     guest: State<'_, Arc<Guest>>,
     local: bool,
     revision: i64,
@@ -494,7 +525,7 @@ async fn change_library(
     if local {
         request(guest, move |guest| guest.change(revision, change)).await
     } else {
-        request(client, move |client| client.change(revision, change)).await
+        request_client(server, move |client| client.change(revision, change)).await
     }
 }
 
@@ -516,10 +547,18 @@ async fn request<S: Send + Sync + 'static, T: Send + 'static>(
         .map_err(|_| ClientError::Unexpected)?
 }
 
+async fn request_client<T: Send + 'static>(
+    state: State<'_, Arc<ServerManager>>,
+    operation: impl FnOnce(&Client) -> Result<T, ClientError> + Send + 'static,
+) -> Result<T, ClientError> {
+    let client = state.client();
+    tauri::async_runtime::spawn_blocking(move || operation(&client))
+        .await
+        .map_err(|_| ClientError::Unexpected)?
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    let base_url = std::env::var("PLAYER_GUI_SERVER_URL")
-        .unwrap_or_else(|_| "http://127.0.0.1:8080".to_owned());
     let paths = std::env::args_os().skip(1).map(Into::into).collect();
     let audio = audio::Playback::start(paths).expect("Could not start local playback");
     tauri::Builder::default()
@@ -527,9 +566,10 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .setup(move |app| {
+            let data_dir = app.path().app_local_data_dir()?;
             let path = match std::env::var_os("PLAYER_GUI_GUEST_DB") {
                 Some(path) => path.into(),
-                None => app.path().app_local_data_dir()?.join("guest.sqlite3"),
+                None => data_dir.join("guest.sqlite3"),
             };
             app.manage(Arc::new(QueueStore(
                 path.with_extension("playback.sqlite3"),
@@ -537,14 +577,10 @@ pub fn run() {
             app.manage(Arc::new(Guest::new(path)));
             let account_db = match std::env::var_os("PLAYER_GUI_ACCOUNT_DB") {
                 Some(path) => path.into(),
-                None => app
-                    .path()
-                    .app_local_data_dir()?
-                    .join("account-cache.sqlite3"),
+                None => data_dir.join("account-cache.sqlite3"),
             };
-            let client =
-                Client::new(&base_url, Some(account_db)).expect("Invalid PLAYER_GUI_SERVER_URL");
-            app.manage(Arc::new(client));
+            let server_config_path = data_dir.join("server.json");
+            app.manage(Arc::new(ServerManager::new(server_config_path, account_db)));
             youtube_frame::setup(app);
             #[cfg(any(windows, target_os = "linux", all(test, target_os = "macos")))]
             app.manage(media_keys::MediaKeys::default());
@@ -555,6 +591,9 @@ pub fn run() {
             register_account,
             sign_out,
             restore_session,
+            server_config,
+            set_server_url,
+            check_server_health,
             flow_candidates,
             spotify_status,
             spotify_begin,
@@ -563,6 +602,7 @@ pub fn run() {
             spotify_import,
             spotify_disconnect,
             youtube_frame::youtube_embedded_available,
+            youtube_frame::youtube_frame_origin,
             youtube_status,
             youtube_begin,
             youtube_finish,

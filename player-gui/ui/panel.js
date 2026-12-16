@@ -56,6 +56,7 @@ function indexPanelTracks() {
 
 function updatePanel() {
   const snapshot = localPlayback;
+  if (Number.isFinite(snapshot?.volume) && snapshot.volume > 0) savedVolume = snapshot.volume;
   const track = playingTrack();
   const cover = $("playing-cover");
   const url = track?.cover || "artwork.svg";
@@ -106,15 +107,40 @@ window.addEventListener("DOMContentLoaded",()=>{
   });
 });
 
+let savedVolume = 1;
+
 window.addEventListener("keydown",event=>{
   if (!library || document.querySelector("dialog[open]") || event.defaultPrevented) return;
-  if (event.ctrlKey && event.code==="KeyK") {
+  if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && event.code==="KeyK") {
     event.preventDefault();
     $("search").focus();
     $("search").select();
+    return;
   }
-  if (event.code==="Space" && !event.repeat && !event.target.closest("button,input,select,textarea,a,[contenteditable]")) {
+  if (event.target.closest("button,input,select,textarea,a,[contenteditable]")) return;
+  if (event.code==="Space" && !event.ctrlKey && !event.metaKey && !event.altKey && !event.repeat) {
     event.preventDefault();
     togglePanel();
+  } else if (event.altKey && !event.ctrlKey && !event.metaKey && event.code==="ArrowLeft" && !$("local-prev").disabled) {
+    event.preventDefault();
+    void controlPlayback("previous");
+  } else if (event.altKey && !event.ctrlKey && !event.metaKey && event.code==="ArrowRight" && !$("local-next").disabled) {
+    event.preventDefault();
+    void controlPlayback("next");
+  } else if (!event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey && localPlayback?.title) {
+    if ((event.code==="ArrowLeft" || event.code==="ArrowRight") && !localSeek.disabled) {
+      event.preventDefault();
+      const max = Number(localSeek.max) || 0;
+      const base = Number.isFinite(localPlayback.position) ? localPlayback.position : localSeek.valueAsNumber;
+      const delta = event.code==="ArrowRight" ? 5 : -5;
+      const seconds = Math.max(0, Math.min(max, base + delta));
+      void controlPlayback("seek", { seconds });
+    } else if (event.code==="KeyM" && !event.repeat && !localVolume.disabled) {
+      event.preventDefault();
+      const current = localPlayback.volume ?? localVolume.valueAsNumber;
+      const value = current > 0 ? 0 : (savedVolume > 0 ? savedVolume : 1);
+      if (current > 0) savedVolume = current;
+      void controlPlayback("volume", { value });
+    }
   }
 });
