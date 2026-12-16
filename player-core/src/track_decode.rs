@@ -34,6 +34,12 @@ impl PartDecoder {
         Self::from_format(get_format_reader(path)?)
     }
 
+    /// Decode from an already authorized, bounded in-memory buffer so Symphonia can seek freely.
+    pub fn from_bytes(bytes: Vec<u8>, extension: Option<&str>) -> Result<Self, LibError> {
+        let reader = probe(Box::new(std::io::Cursor::new(bytes)), extension)?;
+        Self::from_format(reader)
+    }
+
     /// Decode from an already authorized sequential stream. The caller sets
     /// input limits, cancellation and read timeouts for the transport.
     pub fn from_reader(
