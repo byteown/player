@@ -11,7 +11,7 @@ const connectionsDialog = $("connections-dialog");
 const providers = {
   spotify: "Spotify",
   yandex_music: "Яндекс Музыка",
-  youtube: "YouTube",
+  youtube: "YouTube Music",
 };
 const errors = {
   invalid_credentials: "Проверь логин и пароль.",
@@ -35,11 +35,11 @@ const errors = {
   yandex_rate_limited: "Яндекс Музыка временно ограничила запросы. Повтори позже.",
   yandex_conflict: "Библиотека изменилась во время импорта. Обнови её и попробуй снова.",
   spotify_conflict: "Библиотека изменилась во время импорта. Обнови её и попробуй снова.",
-  youtube_configuration: "Настрой OAuth-клиент Google для компьютера.",
-  youtube_disconnected: "YouTube не подключён или вход отменён.",
-  youtube_unavailable: "Не удалось получить данные YouTube. Проверь доступ приложения и сеть.",
+  youtube_configuration: "Настрой OAuth-клиент Google или сбрось к встроенному входу.",
+  youtube_disconnected: "YouTube Music не подключён или вход отменён.",
+  youtube_unavailable: "Не удалось получить данные YouTube Music. Проверь подключение и сеть.",
   youtube_rate_limited: "YouTube временно ограничил запросы. Повтори позже.",
-  youtube_incomplete: "Не удалось подтвердить полный список лайков YouTube. Библиотека сохранена без изменений.",
+  youtube_incomplete: "Не удалось подтвердить полный список лайков YouTube Music. Библиотека сохранена без изменений.",
   youtube_conflict: "Библиотека изменилась во время импорта. Повтори попытку.",
   invalid_track: "Проверь название и ссылку на трек Spotify, Яндекс Музыки или YouTube.",
   unavailable: "Сервер недоступен. Проверь подключение и повтори.",
@@ -415,8 +415,8 @@ signinForm.addEventListener("submit", async (event) => {
       return;
     }
     const length = Array.from(password).length;
-    if (length < 15 || length > 256) {
-      message("signin-error", "Пароль должен содержать от 15 до 256 символов.");
+    if (length < 8 || length > 256) {
+      message("signin-error", "Пароль должен содержать от 8 до 256 символов.");
       fields.password.focus();
       return;
     }
@@ -486,32 +486,34 @@ function bindConnection(prefix, label) {
   const saveConfigBtn = $(prefix + "-config-save");
   const clearConfigBtn = $(prefix + "-config-clear");
   const configNote = $(prefix + "-config-note");
+  const youtubeCookiesInput = prefix === "youtube" ? $("youtube-cookies-input") : null;
+  const youtubeCookiesSave = prefix === "youtube" ? $("youtube-cookies-save") : null;
+  const youtubeCookieBox = prefix === "youtube" ? $("youtube-cookie-box") : null;
   let envLocked = false;
+  let authMode = "";
 
   function applyStatus(status) {
     envLocked = Boolean(status.env_locked);
-    connect.hidden = !status.configured || status.connected;
+    authMode = status.auth_mode || "";
+    const usingDefault = Boolean(status.using_default);
+    connect.hidden = status.connected;
     reload.hidden = !status.connected;
-    disconnect.hidden = !status.configured || !(status.account || status.connected);
-    if (!status.configured) {
-      statusText.textContent = prefix === "youtube"
-        ? "Настрой OAuth-клиент Google в параметрах подключения ниже."
-        : "Укажи Client ID " + label + " в настройках приложения ниже.";
-    } else if (status.account) {
+    disconnect.hidden = !(status.account || status.connected);
+    if (status.account) {
       const time = status.account.last_sync_at;
       const detail = time
         ? " · импорт " + new Date(time * 1000).toLocaleString("ru")
         : " · импорт ещё не завершён";
       statusText.textContent = status.account.display_name + detail;
     } else {
-      statusText.textContent = "Аккаунт не подключён.";
+      statusText.textContent = "Войди в аккаунт " + label + ", чтобы импортировать лайки.";
     }
     if (envLocked) {
-      configNote.textContent = "Задано переменными окружения" +
+      configNote.textContent = "Свой OAuth-клиент задан переменными окружения" +
         (status.client_id_hint ? " (" + status.client_id_hint + ")" : "") + ".";
       configNote.hidden = false;
     } else if (status.client_id_hint) {
-      configNote.textContent = "Сохранённый Client ID: " + status.client_id_hint +
+      configNote.textContent = "Сохранён свой Client ID: " + status.client_id_hint +
         (status.has_secret ? " · Client Secret сохранён" : "");
       configNote.hidden = false;
     } else {
@@ -523,11 +525,12 @@ function bindConnection(prefix, label) {
       clientSecretInput.disabled = envLocked;
       clientSecretInput.placeholder = status.has_secret
         ? "Сохранён в защищённом хранилище"
-        : (prefix === "youtube" ? "Обязательно" : "Необязательно");
+        : (prefix === "youtube" ? "Обязательно для OAuth" : "Необязательно");
     }
+    if (youtubeCookieBox) youtubeCookieBox.hidden = !usingDefault;
     saveConfigBtn.disabled = envLocked;
     clearConfigBtn.disabled = envLocked;
-    clearConfigBtn.hidden = envLocked || !status.configured;
+    clearConfigBtn.hidden = envLocked || usingDefault;
   }
 
   async function update() {
@@ -540,9 +543,9 @@ function bindConnection(prefix, label) {
   async function run(action) {
     if (busy) return;
     busy = true;
-    for (const button of [connect, reload, disconnect, saveConfigBtn, clearConfigBtn]) {
-      button.disabled = true;
-    }
+    const buttons = [connect, reload, disconnect, saveConfigBtn, clearConfigBtn];
+    if (youtubeCookiesSave) buttons.push(youtubeCookiesSave);
+    for (const button of buttons) button.disabled = true;
     statusText.textContent = "Проверяем подключение…";
     message(errorId);
     try {
@@ -558,6 +561,7 @@ function bindConnection(prefix, label) {
     } finally {
       busy = false;
       for (const button of [connect, reload, disconnect]) button.disabled = false;
+      if (youtubeCookiesSave) youtubeCookiesSave.disabled = false;
       saveConfigBtn.disabled = envLocked;
       clearConfigBtn.disabled = envLocked;
     }
@@ -572,8 +576,18 @@ function bindConnection(prefix, label) {
   connectionsDialog.addEventListener("close", () => {
     generation++;
     if (clientSecretInput) clientSecretInput.value = "";
+    if (youtubeCookiesInput) youtubeCookiesInput.value = "";
     invoke(prefix + "_cancel").catch(() => {});
   });
+
+  if (youtubeCookiesSave && youtubeCookiesInput) {
+    youtubeCookiesSave.addEventListener("click", () => run(async () => {
+      const cookies = youtubeCookiesInput.value;
+      youtubeCookiesInput.value = "";
+      await invoke("youtube_connect_cookies", { cookies });
+      await importLikes();
+    }));
+  }
 
   saveConfigBtn.addEventListener("click", () => run(async () => {
     const clientId = clientIdInput.value;
@@ -595,15 +609,21 @@ function bindConnection(prefix, label) {
   connect.addEventListener("click", () => run(async () => {
     const attempt = ++generation;
     const userCode = await invoke(prefix + "_begin");
-    statusText.textContent = typeof userCode === "string"
-      ? "Введи код " + userCode + " на открытой странице."
-      : "Подтверди подключение на открытой странице.";
+    if (typeof userCode === "string") {
+      statusText.textContent = "Введи код " + userCode + " на открытой странице.";
+    } else if (authMode === "webview_yandex") {
+      statusText.textContent = "Войди в аккаунт Яндекс в открывшемся окне…";
+    } else if (authMode === "webview_ytmusic") {
+      statusText.textContent = "Войди в аккаунт Google / YouTube Music в открывшемся окне…";
+    } else {
+      statusText.textContent = "Заверши вход в " + label + " в открывшемся окне браузера…";
+    }
     while (attempt === generation && connectionsDialog.open) {
       if (await invoke(prefix + "_finish")) {
         await importLikes();
         return;
       }
-      await new Promise((resolve) => setTimeout(resolve, 750));
+      await new Promise((resolve) => setTimeout(resolve, 650));
     }
   }));
   reload.addEventListener("click", () => run(importLikes));
@@ -615,7 +635,7 @@ function bindConnection(prefix, label) {
 }
 
 const refreshSpotify = bindConnection("spotify", "Spotify");
-const refreshYoutube = bindConnection("youtube", "YouTube");
+const refreshYoutube = bindConnection("youtube", "YouTube Music");
 const refreshYandex = bindConnection("yandex", "Яндекс Музыки");
 $("open-connections").addEventListener("click", () => {
   settingsDialog.close();

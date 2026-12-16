@@ -10,25 +10,38 @@ use player_services::{Accounts, Authorization, Error, yandex::Yandex};
 
 pub(super) struct Provider {
     scope: String,
-    creds: AppCredentials,
+    creds: Option<AppCredentials>,
     adapter: Yandex,
+}
+
+pub enum YandexBegin {
+    Window(url::Url),
+    Device { url: url::Url, user_code: String },
 }
 
 impl Client {
     fn with_yandex<T>(
         &self,
-        operation: impl FnOnce(&SavedSession, &AppCredentials, &mut Yandex) -> Result<T, ClientError>,
+        operation: impl FnOnce(
+            &SavedSession,
+            Option<&AppCredentials>,
+            &mut Yandex,
+        ) -> Result<T, ClientError>,
     ) -> Result<T, ClientError> {
         let session = self.active_session()?;
         let creds = provider_config::load_credentials(
             Service::YandexMusic,
             self.base_url.as_str(),
             &session.login,
-        )?
-        .ok_or(ClientError::YandexConfiguration)?;
+        )?;
+        let effective_id = creds
+            .as_ref()
+            .map_or(player_services::yandex::DEFAULT_CLIENT_ID, |c| {
+                c.client_id.as_str()
+            });
         let scope = format!(
             "yandex/{}/{}/{}",
-            self.base_url, session.login, creds.client_id
+            self.base_url, session.login, effective_id
         );
         let mut service = self.yandex.lock().map_err(|_| ClientError::Unexpected)?;
         if service
@@ -36,11 +49,14 @@ impl Client {
             .is_none_or(|provider| provider.scope != scope || provider.creds != creds)
         {
             let vault = SessionVault::new(&scope);
-            let adapter = Yandex::new(
-                &creds.client_id,
-                creds.client_secret.clone(),
-                Box::new(vault),
-            )
+            let adapter = match creds.as_ref() {
+                Some(custom) => Yandex::new(
+                    &custom.client_id,
+                    custom.client_secret.clone(),
+                    Box::new(vault),
+                ),
+                None => Yandex::new_default(Box::new(vault)),
+            }
             .map_err(|_| ClientError::YandexConfiguration)?;
             *service = Some(Provider {
                 scope,
@@ -49,27 +65,46 @@ impl Client {
             });
         }
         let provider = service.as_mut().expect("Yandex is initialized");
-        operation(&session, &provider.creds, &mut provider.adapter)
+        operation(&session, provider.creds.as_ref(), &mut provider.adapter)
     }
 
     pub fn yandex_status(&self) -> Result<ConnectionStatus, ClientError> {
-        match self.with_yandex(|session, creds, adapter| {
-            self.provider_status(session, adapter, creds, provider_error)
-        }) {
-            Err(ClientError::YandexConfiguration) => Ok(ConnectionStatus::unconfigured(
-                provider_config::is_env_locked_for(Service::YandexMusic),
-            )),
-            other => other,
-        }
+        self.with_yandex(|session, creds, adapter| {
+            let mode = if creds.is_some() {
+                "device"
+            } else {
+                "webview_yandex"
+            };
+            self.provider_status(session, adapter, creds, mode, provider_error)
+        })
     }
 
-    pub fn yandex_begin(&self) -> Result<(url::Url, String), ClientError> {
-        self.with_yandex(
-            |_, _, adapter| match adapter.begin_connect().map_err(provider_error)? {
-                Authorization::Device { url, user_code, .. } => Ok((url, user_code)),
-                _ => Err(ClientError::YandexUnavailable),
-            },
-        )
+    pub fn yandex_begin(&self) -> Result<YandexBegin, ClientError> {
+        self.with_yandex(|_, creds, adapter| {
+            if creds.is_some() {
+                match adapter.begin_connect().map_err(provider_error)? {
+                    Authorization::Device { url, user_code, .. } => {
+                        Ok(YandexBegin::Device { url, user_code })
+                    }
+                    _ => Err(ClientError::YandexUnavailable),
+                }
+            } else {
+                Ok(YandexBegin::Window(adapter.authorize_url()))
+            }
+        })
+    }
+
+    pub fn yandex_complete_token(
+        &self,
+        access_token: String,
+        expires_in: Option<u64>,
+    ) -> Result<(), ClientError> {
+        self.with_yandex(|_, _, adapter| {
+            adapter
+                .complete_token_login(&access_token, expires_in)
+                .map(|_| ())
+                .map_err(provider_error)
+        })
     }
 
     pub fn yandex_cancel(&self) -> Result<(), ClientError> {

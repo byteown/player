@@ -1,4 +1,5 @@
 mod audio;
+mod auth_window;
 mod client;
 mod guest;
 mod links;
@@ -241,22 +242,66 @@ async fn youtube_status(
 async fn youtube_begin(
     app: AppHandle,
     server: State<'_, Arc<ServerManager>>,
+    auth_windows: State<'_, Arc<auth_window::AuthWindowManager>>,
 ) -> Result<(), ClientError> {
-    let url = request_client(server.clone(), Client::youtube_begin).await?;
-    if app.opener().open_url(url.as_str(), None::<&str>).is_err() {
-        let _ = request_client(server, Client::youtube_cancel).await;
-        return Err(ClientError::YoutubeUnavailable);
+    match request_client(server.clone(), Client::youtube_begin).await? {
+        client::YoutubeBegin::Window => {
+            auth_windows.cancel_youtube(&app);
+            auth_windows.open_youtube_login(&app)
+        }
+        client::YoutubeBegin::Browser(url) => {
+            if app.opener().open_url(url.as_str(), None::<&str>).is_err() {
+                let _ = request_client(server, Client::youtube_cancel).await;
+                return Err(ClientError::YoutubeUnavailable);
+            }
+            Ok(())
+        }
     }
-    Ok(())
 }
 
 #[tauri::command]
-async fn youtube_finish(server: State<'_, Arc<ServerManager>>) -> Result<bool, ClientError> {
+async fn youtube_finish(
+    app: AppHandle,
+    server: State<'_, Arc<ServerManager>>,
+    auth_windows: State<'_, Arc<auth_window::AuthWindowManager>>,
+) -> Result<bool, ClientError> {
+    if let Some(outcome) = auth_windows.poll_youtube(&app) {
+        return match outcome {
+            auth_window::YoutubeAuthOutcome::Pending => Ok(false),
+            auth_window::YoutubeAuthOutcome::Cancelled => Err(ClientError::YoutubeDisconnected),
+            auth_window::YoutubeAuthOutcome::Cookies(cookies) => {
+                request_client(server, move |client| {
+                    client.youtube_complete_cookies(cookies)
+                })
+                .await?;
+                Ok(true)
+            }
+        };
+    }
     request_client(server, Client::youtube_finish).await
 }
 
 #[tauri::command]
-async fn youtube_cancel(server: State<'_, Arc<ServerManager>>) -> Result<(), ClientError> {
+async fn youtube_connect_cookies(
+    app: AppHandle,
+    server: State<'_, Arc<ServerManager>>,
+    auth_windows: State<'_, Arc<auth_window::AuthWindowManager>>,
+    cookies: String,
+) -> Result<(), ClientError> {
+    auth_windows.cancel_youtube(&app);
+    request_client(server, move |client| {
+        client.youtube_complete_cookies(cookies)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn youtube_cancel(
+    app: AppHandle,
+    server: State<'_, Arc<ServerManager>>,
+    auth_windows: State<'_, Arc<auth_window::AuthWindowManager>>,
+) -> Result<(), ClientError> {
+    auth_windows.cancel_youtube(&app);
     request_client(server, Client::youtube_cancel).await
 }
 
@@ -342,22 +387,56 @@ async fn yandex_status(
 async fn yandex_begin(
     app: AppHandle,
     server: State<'_, Arc<ServerManager>>,
-) -> Result<String, ClientError> {
-    let (url, user_code) = request_client(server.clone(), Client::yandex_begin).await?;
-    if app.opener().open_url(url.as_str(), None::<&str>).is_err() {
-        let _ = request_client(server, Client::yandex_cancel).await;
-        return Err(ClientError::YandexUnavailable);
+    auth_windows: State<'_, Arc<auth_window::AuthWindowManager>>,
+) -> Result<Option<String>, ClientError> {
+    match request_client(server.clone(), Client::yandex_begin).await? {
+        client::YandexBegin::Window(url) => {
+            auth_windows.cancel_yandex(&app);
+            auth_windows.open_yandex_login(&app, url)?;
+            Ok(None)
+        }
+        client::YandexBegin::Device { url, user_code } => {
+            if app.opener().open_url(url.as_str(), None::<&str>).is_err() {
+                let _ = request_client(server, Client::yandex_cancel).await;
+                return Err(ClientError::YandexUnavailable);
+            }
+            Ok(Some(user_code))
+        }
     }
-    Ok(user_code)
 }
 
 #[tauri::command]
-async fn yandex_finish(server: State<'_, Arc<ServerManager>>) -> Result<bool, ClientError> {
+async fn yandex_finish(
+    app: AppHandle,
+    server: State<'_, Arc<ServerManager>>,
+    auth_windows: State<'_, Arc<auth_window::AuthWindowManager>>,
+) -> Result<bool, ClientError> {
+    if let Some(outcome) = auth_windows.poll_yandex(&app) {
+        return match outcome {
+            auth_window::YandexAuthOutcome::Pending => Ok(false),
+            auth_window::YandexAuthOutcome::Cancelled => Err(ClientError::YandexDisconnected),
+            auth_window::YandexAuthOutcome::Token {
+                access_token,
+                expires_in,
+            } => {
+                request_client(server, move |client| {
+                    client.yandex_complete_token(access_token, expires_in)
+                })
+                .await?;
+                Ok(true)
+            }
+        };
+    }
     request_client(server, Client::yandex_finish).await
 }
 
 #[tauri::command]
-async fn yandex_cancel(server: State<'_, Arc<ServerManager>>) -> Result<(), ClientError> {
+async fn yandex_cancel(
+    app: AppHandle,
+    server: State<'_, Arc<ServerManager>>,
+    auth_windows: State<'_, Arc<auth_window::AuthWindowManager>>,
+) -> Result<(), ClientError> {
+    auth_windows.cancel_yandex(&app);
     request_client(server, Client::yandex_cancel).await
 }
 
@@ -410,9 +489,13 @@ async fn play_yandex(
 
 #[tauri::command]
 async fn sign_out(
+    app: AppHandle,
     server: State<'_, Arc<ServerManager>>,
+    auth_windows: State<'_, Arc<auth_window::AuthWindowManager>>,
     audio: State<'_, audio::Playback>,
 ) -> Result<(), ClientError> {
+    auth_windows.cancel_yandex(&app);
+    auth_windows.cancel_youtube(&app);
     let _ = audio.close_service().await;
     request_client(server, Client::sign_out).await
 }
@@ -603,6 +686,7 @@ pub fn run() {
             };
             let server_config_path = data_dir.join("server.json");
             app.manage(Arc::new(ServerManager::new(server_config_path, account_db)));
+            app.manage(Arc::new(auth_window::AuthWindowManager::default()));
             youtube_frame::setup(app);
             #[cfg(any(windows, target_os = "linux", all(test, target_os = "macos")))]
             app.manage(media_keys::MediaKeys::default());
@@ -628,6 +712,7 @@ pub fn run() {
             youtube_status,
             youtube_begin,
             youtube_finish,
+            youtube_connect_cookies,
             youtube_cancel,
             youtube_import,
             youtube_disconnect,

@@ -6,12 +6,15 @@ const glyphs = {
   file:"M3 19V5A1 1 0 0 1 4 4H9L12 7H20A1 1 0 0 1 21 8V19A1 1 0 0 1 20 20H4A1 1 0 0 1 3 19Z",
   plug:"M14 8l-1-1a4 4 0 0 0-6 0L4 10a4 4 0 0 0 0 6l1 1M10 16l1 1a4 4 0 0 0 6 0l3-3a4 4 0 0 0 0-6l-1-1M8 16l8-8",
   play:"M6 4L20 12 6 20Z",
+  pause:"M7 5H10V19H7ZM14 5H17V19H14Z",
+  close:"M6 6L18 18M18 6L6 18",
   wave:"M3 9V15M7.5 6V18M12 2V22M16.5 7V17M21 10V14",
   prev:"M5 5V19M19 5L8 12 19 19Z",
   next:"M19 5V19M5 5L16 12 5 19Z",
   add:"M12 4V20M4 12H20",
   menu:"M5 12h.2M12 12h.2M19 12h.2",
   volume:"M3 9H7L12 5V19L7 15H3ZM16 8Q20 12 16 16M19 5Q25 12 19 19",
+  mute:"M3 9H7L12 5V19L7 15H3ZM16 9L22 15M22 9L16 15",
   refresh:"M20 6V11H15M4 18V13H9M20 11A8 8 0 0 0 5 8M4 13A8 8 0 0 0 19 16"
 };
 function icon(name) {
@@ -24,6 +27,15 @@ function icon(name) {
   path.setAttribute("d",glyphs[name]);
   svg.append(path);
   return svg;
+}
+function setButtonIcon(button, name) {
+  if (!button) return;
+  const current = button.querySelector(".glyph");
+  if (button.dataset.icon === name && current) return;
+  button.dataset.icon = name;
+  const next = icon(name);
+  if (current) current.replaceWith(next);
+  else button.prepend(next);
 }
 
 function trackOptions(track, row) {
@@ -71,6 +83,16 @@ function updatePanel() {
   }
   $("local-close").hidden = !snapshot?.title && !snapshot?.message;
   $("panel-queue").hidden = !library;
+  const muteButton = $("local-mute");
+  if (muteButton) {
+    const vol = snapshot?.volume ?? localVolume.valueAsNumber;
+    const muted = Number.isFinite(vol) && vol <= 0;
+    muteButton.disabled = localVolume.disabled;
+    setButtonIcon(muteButton, muted ? "mute" : "volume");
+    const muteLabel = muted ? "Включить звук" : "Отключить звук";
+    muteButton.setAttribute("aria-label", muteLabel);
+    muteButton.title = muteLabel;
+  }
   if (!snapshot?.title) {
     localText($("local-title"),"Ничего не играет");
     localToggle.title = "Воспроизвести";
@@ -81,6 +103,13 @@ function updatePanel() {
     const mode = queue.shuffle ? "Вперемешку" : "Очередь";
     localText($("local-status"),source+" · "+mode+" "+(queue.index+1)+"/"+queue.order.length);
   }
+}
+function toggleMute() {
+  if (!localPlayback?.title || localVolume.disabled) return;
+  const current = localPlayback.volume ?? localVolume.valueAsNumber;
+  const value = current > 0 ? 0 : (savedVolume > 0 ? savedVolume : 1);
+  if (current > 0) savedVolume = current;
+  void controlPlayback("volume", { value });
 }
 function togglePanel() {
   if (localToggle.disabled) return;
@@ -94,6 +123,7 @@ function togglePanel() {
 window.addEventListener("DOMContentLoaded",()=>{
   document.querySelectorAll("[data-icon]").forEach(node=>node.prepend(icon(node.dataset.icon)));
   $("panel-queue").addEventListener("click",()=>$("open-queue").click());
+  $("local-mute")?.addEventListener("click",toggleMute);
   $("nav-connections").addEventListener("click",()=>$("open-connections").click());
   $("playing-cover").addEventListener("error",()=>{
     if ($("playing-cover").getAttribute("src") !== "artwork.svg") $("playing-cover").src="artwork.svg";
@@ -137,10 +167,7 @@ window.addEventListener("keydown",event=>{
       void controlPlayback("seek", { seconds });
     } else if (event.code==="KeyM" && !event.repeat && !localVolume.disabled) {
       event.preventDefault();
-      const current = localPlayback.volume ?? localVolume.valueAsNumber;
-      const value = current > 0 ? 0 : (savedVolume > 0 ? savedVolume : 1);
-      if (current > 0) savedVolume = current;
-      void controlPlayback("volume", { value });
+      toggleMute();
     }
   }
 });

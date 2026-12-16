@@ -10,39 +10,50 @@ use player_services::{Accounts, Authorization, Error, spotify::Spotify};
 
 pub(super) struct Provider {
     scope: String,
-    creds: AppCredentials,
+    creds: Option<AppCredentials>,
     adapter: Spotify,
 }
 
 impl Client {
     fn with_spotify<T>(
         &self,
-        operation: impl FnOnce(&SavedSession, &AppCredentials, &mut Spotify) -> Result<T, ClientError>,
+        operation: impl FnOnce(
+            &SavedSession,
+            Option<&AppCredentials>,
+            &mut Spotify,
+        ) -> Result<T, ClientError>,
     ) -> Result<T, ClientError> {
         let session = self.active_session()?;
         let creds = provider_config::load_credentials(
             Service::Spotify,
             self.base_url.as_str(),
             &session.login,
-        )?
-        .ok_or(ClientError::SpotifyConfiguration)?;
+        )?;
         let access = if cfg!(feature = "spotify-playback") {
             "streaming"
         } else {
             "catalog"
         };
+        let effective_id = creds
+            .as_ref()
+            .map_or(player_services::spotify::DEFAULT_CLIENT_ID, |c| {
+                c.client_id.as_str()
+            });
         let scope = format!(
             "spotify/{access}/{}/{}/{}",
-            self.base_url, session.login, creds.client_id
+            self.base_url, session.login, effective_id
         );
         let mut service = self.spotify.lock().map_err(|_| ClientError::Unexpected)?;
         if service
             .as_ref()
-            .is_none_or(|provider| provider.scope != scope)
+            .is_none_or(|provider| provider.scope != scope || provider.creds != creds)
         {
             let vault = SessionVault::new(&scope);
-            let adapter = Spotify::new(&creds.client_id, Box::new(vault))
-                .map_err(|_| ClientError::SpotifyConfiguration)?;
+            let adapter = match creds.as_ref() {
+                Some(custom) => Spotify::new(&custom.client_id, Box::new(vault)),
+                None => Spotify::new_default(Box::new(vault)),
+            }
+            .map_err(|_| ClientError::SpotifyConfiguration)?;
             *service = Some(Provider {
                 scope,
                 creds: creds.clone(),
@@ -50,18 +61,13 @@ impl Client {
             });
         }
         let provider = service.as_mut().expect("Spotify is initialized");
-        operation(&session, &provider.creds, &mut provider.adapter)
+        operation(&session, provider.creds.as_ref(), &mut provider.adapter)
     }
 
     pub fn spotify_status(&self) -> Result<ConnectionStatus, ClientError> {
-        match self.with_spotify(|session, creds, adapter| {
-            self.provider_status(session, adapter, creds, provider_error)
-        }) {
-            Err(ClientError::SpotifyConfiguration) => Ok(ConnectionStatus::unconfigured(
-                provider_config::is_env_locked_for(Service::Spotify),
-            )),
-            other => other,
-        }
+        self.with_spotify(|session, creds, adapter| {
+            self.provider_status(session, adapter, creds, "pkce", provider_error)
+        })
     }
 
     pub fn spotify_begin(&self) -> Result<url::Url, ClientError> {

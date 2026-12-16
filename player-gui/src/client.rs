@@ -17,6 +17,8 @@ mod youtube;
 pub use provider::ConnectionStatus;
 use serde::{Deserialize, Serialize};
 use url::{Host, Url};
+pub use yandex::YandexBegin;
+pub use youtube::YoutubeBegin;
 
 pub use player_library::v1::{Change, Service, Snapshot as Library, Track};
 use player_library::{Recording, Settings, Sort, SourceId, sync, v1::Update};

@@ -32,7 +32,7 @@
         </label>
         <label>Пароль
           <input name="password" type="password" autocomplete="current-password" required maxlength="512">
-          <span id="password-hint" class="field-hint" hidden>От 15 до 256 символов.</span>
+          <span id="password-hint" class="field-hint" hidden>От 8 до 256 символов.</span>
         </label>
         <label id="confirm-password" hidden>Повтори пароль
           <input name="confirmation" type="password" autocomplete="new-password" maxlength="512" disabled>
@@ -230,82 +230,106 @@
       <h2 id="connections-title">Подключения</h2>
       <button class="plain" aria-label="Закрыть">×</button>
     </form>
-    <h3>Spotify</h3>
-    <p id="spotify-features" class="features"></p>
-    <p id="spotify-status" class="dialog-copy" role="status">Загрузка…</p>
-    <p id="spotify-error" class="form-message" role="alert" hidden></p>
-    <div class="dialog-actions">
-      <button id="spotify-connect" class="primary" type="button" hidden>Подключить</button>
-      <button id="spotify-reload" class="secondary" type="button" hidden>Импортировать лайки</button>
-      <button id="spotify-disconnect" class="secondary" type="button" hidden>Отключить</button>
-    </div>
-    <details id="spotify-config" class="provider-config">
-      <summary>Настройки приложения</summary>
-      <div class="server-panel">
-        <p class="field-hint">Redirect URI: http://127.0.0.1:43819/callback</p>
-        <label>Client ID
-          <input id="spotify-client-id" autocomplete="off" spellcheck="false" placeholder="32 шестнадцатеричных символа" maxlength="64">
-        </label>
-        <p id="spotify-config-note" class="field-hint" hidden></p>
-        <div class="server-actions">
-          <button id="spotify-config-save" class="primary compact" type="button">Сохранить</button>
-          <button id="spotify-config-clear" class="plain compact" type="button" hidden>Сбросить</button>
-        </div>
+    <p class="dialog-copy connections-lead">Войди в свои музыкальные аккаунты, чтобы импортировать лайки и слушать треки из общей библиотеки.</p>
+
+    <section class="provider-card" aria-labelledby="spotify-heading">
+      <div class="provider-head">
+        <h3 id="spotify-heading">Spotify</h3>
+        <p id="spotify-features" class="features"></p>
       </div>
-    </details>
-    <h3>Яндекс Музыка</h3>
-    <p id="yandex-features" class="features"></p>
-    <p id="yandex-status" class="dialog-copy" role="status">Загрузка…</p>
-    <p id="yandex-error" class="form-message" role="alert" hidden></p>
-    <div class="dialog-actions">
-      <button id="yandex-connect" class="primary" type="button" hidden>Подключить</button>
-      <button id="yandex-reload" class="secondary" type="button" hidden>Импортировать лайки</button>
-      <button id="yandex-disconnect" class="secondary" type="button" hidden>Отключить</button>
-    </div>
-    <details id="yandex-config" class="provider-config">
-      <summary>Настройки приложения</summary>
-      <div class="server-panel">
-        <p class="field-hint">OAuth-приложение Яндекс ID с авторизацией по коду устройства.</p>
-        <label>Client ID
-          <input id="yandex-client-id" autocomplete="off" spellcheck="false" placeholder="32 шестнадцатеричных символа" maxlength="64">
-        </label>
-        <label>Client Secret
-          <input id="yandex-client-secret" type="password" autocomplete="off" placeholder="Необязательно" maxlength="512">
-        </label>
-        <p id="yandex-config-note" class="field-hint" hidden></p>
-        <div class="server-actions">
-          <button id="yandex-config-save" class="primary compact" type="button">Сохранить</button>
-          <button id="yandex-config-clear" class="plain compact" type="button" hidden>Сбросить</button>
-        </div>
+      <p id="spotify-status" class="dialog-copy" role="status">Загрузка…</p>
+      <p id="spotify-error" class="form-message" role="alert" hidden></p>
+      <div class="dialog-actions">
+        <button id="spotify-connect" class="primary" type="button" hidden>Войти в Spotify</button>
+        <button id="spotify-reload" class="secondary" type="button" hidden>Импортировать лайки</button>
+        <button id="spotify-disconnect" class="secondary" type="button" hidden>Отключить</button>
       </div>
-    </details>
-    <h3>YouTube</h3>
-    <p class="dialog-copy">Импорт понравившихся видео из категории «Музыка». Список может отличаться от YouTube Music.</p>
-    <p id="youtube-features" class="features"></p>
-    <p id="youtube-status" class="dialog-copy" role="status">Загрузка…</p>
-    <p id="youtube-error" class="form-message" role="alert" hidden></p>
-    <div class="dialog-actions">
-      <button id="youtube-connect" class="primary" type="button" hidden>Подключить</button>
-      <button id="youtube-reload" class="secondary" type="button" hidden>Импортировать лайки</button>
-      <button id="youtube-disconnect" class="secondary" type="button" hidden>Отключить</button>
-    </div>
-    <details id="youtube-config" class="provider-config">
-      <summary>Настройки приложения</summary>
-      <div class="server-panel">
-        <p class="field-hint">OAuth-клиент Google для компьютера с включённым YouTube Data API v3.</p>
-        <label>Client ID
-          <input id="youtube-client-id" autocomplete="off" spellcheck="false" placeholder="...apps.googleusercontent.com" maxlength="256">
-        </label>
-        <label>Client Secret
-          <input id="youtube-client-secret" type="password" autocomplete="off" placeholder="Обязательно" maxlength="512">
-        </label>
-        <p id="youtube-config-note" class="field-hint" hidden></p>
-        <div class="server-actions">
-          <button id="youtube-config-save" class="primary compact" type="button">Сохранить</button>
-          <button id="youtube-config-clear" class="plain compact" type="button" hidden>Сбросить</button>
+      <details id="spotify-config" class="provider-config">
+        <summary>Расширенные настройки</summary>
+        <div class="server-panel">
+          <p class="field-hint">Необязательно: свой Spotify Client ID вместо встроенного входа.</p>
+          <label>Client ID
+            <input id="spotify-client-id" autocomplete="off" spellcheck="false" placeholder="32 шестнадцатеричных символа" maxlength="64">
+          </label>
+          <p id="spotify-config-note" class="field-hint" hidden></p>
+          <div class="server-actions">
+            <button id="spotify-config-save" class="primary compact" type="button">Сохранить</button>
+            <button id="spotify-config-clear" class="plain compact" type="button" hidden>Сбросить</button>
+          </div>
         </div>
+      </details>
+    </section>
+
+    <section class="provider-card" aria-labelledby="yandex-heading">
+      <div class="provider-head">
+        <h3 id="yandex-heading">Яндекс Музыка</h3>
+        <p id="yandex-features" class="features"></p>
       </div>
-    </details>
+      <p id="yandex-status" class="dialog-copy" role="status">Загрузка…</p>
+      <p id="yandex-error" class="form-message" role="alert" hidden></p>
+      <div class="dialog-actions">
+        <button id="yandex-connect" class="primary" type="button" hidden>Войти в Яндекс Музыку</button>
+        <button id="yandex-reload" class="secondary" type="button" hidden>Импортировать лайки</button>
+        <button id="yandex-disconnect" class="secondary" type="button" hidden>Отключить</button>
+      </div>
+      <details id="yandex-config" class="provider-config">
+        <summary>Расширенные настройки</summary>
+        <div class="server-panel">
+          <p class="field-hint">Необязательно: свой OAuth-клиент Яндекс ID с кодом устройства.</p>
+          <label>Client ID
+            <input id="yandex-client-id" autocomplete="off" spellcheck="false" placeholder="32 шестнадцатеричных символа" maxlength="64">
+          </label>
+          <label>Client Secret
+            <input id="yandex-client-secret" type="password" autocomplete="off" placeholder="Необязательно" maxlength="512">
+          </label>
+          <p id="yandex-config-note" class="field-hint" hidden></p>
+          <div class="server-actions">
+            <button id="yandex-config-save" class="primary compact" type="button">Сохранить</button>
+            <button id="yandex-config-clear" class="plain compact" type="button" hidden>Сбросить</button>
+          </div>
+        </div>
+      </details>
+    </section>
+
+    <section class="provider-card" aria-labelledby="youtube-heading">
+      <div class="provider-head">
+        <h3 id="youtube-heading">YouTube Music</h3>
+        <p id="youtube-features" class="features"></p>
+      </div>
+      <p id="youtube-status" class="dialog-copy" role="status">Загрузка…</p>
+      <p id="youtube-error" class="form-message" role="alert" hidden></p>
+      <div class="dialog-actions">
+        <button id="youtube-connect" class="primary" type="button" hidden>Войти в YouTube Music</button>
+        <button id="youtube-reload" class="secondary" type="button" hidden>Импортировать лайки</button>
+        <button id="youtube-disconnect" class="secondary" type="button" hidden>Отключить</button>
+      </div>
+      <details id="youtube-config" class="provider-config">
+        <summary>Расширенные настройки</summary>
+        <div class="server-panel">
+          <div id="youtube-cookie-box" class="server-panel">
+            <p class="field-hint">Резервный вход: если встроенное окно Google недоступно, вставь строку Cookie со страницы music.youtube.com.</p>
+            <label>Cookie
+              <input id="youtube-cookies-input" type="password" autocomplete="off" spellcheck="false" placeholder="SAPISID=...; SID=..." maxlength="32768">
+            </label>
+            <div class="server-actions">
+              <button id="youtube-cookies-save" class="secondary compact" type="button">Войти по cookies</button>
+            </div>
+          </div>
+          <p class="field-hint">Необязательно: OAuth-клиент Google (YouTube Data API v3).</p>
+          <label>Client ID
+            <input id="youtube-client-id" autocomplete="off" spellcheck="false" placeholder="...apps.googleusercontent.com" maxlength="256">
+          </label>
+          <label>Client Secret
+            <input id="youtube-client-secret" type="password" autocomplete="off" placeholder="Обязательно для OAuth" maxlength="512">
+          </label>
+          <p id="youtube-config-note" class="field-hint" hidden></p>
+          <div class="server-actions">
+            <button id="youtube-config-save" class="primary compact" type="button">Сохранить</button>
+            <button id="youtube-config-clear" class="plain compact" type="button" hidden>Сбросить</button>
+          </div>
+        </div>
+      </details>
+    </section>
   </dialog>
 
   <dialog id="add-dialog" aria-labelledby="add-title">
@@ -332,29 +356,36 @@
     <div class="local-layout">
       <div class="now-playing">
         <img id="playing-cover" src="artwork.svg" alt="" referrerpolicy="no-referrer">
-        <div>
+        <div class="now-meta">
           <strong id="local-title"></strong>
-          <span id="playing-artist" class="muted"></span>
-          <span id="local-status" class="muted"></span>
+          <div class="now-sub">
+            <span id="playing-artist" class="muted"></span>
+            <span id="local-status" class="muted"></span>
+          </div>
         </div>
         <button type="button" class="plain like" data-icon="heart" id="playing-like" aria-label="Лайк Player" hidden></button>
       </div>
-      <div class="transport">
-        <button id="local-prev" class="plain" type="button" aria-label="Предыдущий трек" title="Предыдущий трек" data-icon="prev"></button>
-        <button id="local-toggle" class="primary" type="button" aria-label="Пауза">Ⅱ</button>
-        <button id="local-next" class="plain" type="button" aria-label="Следующий трек" title="Следующий трек" data-icon="next"></button>
+      <div class="player-center">
+        <div class="transport">
+          <button id="local-prev" class="plain" type="button" aria-label="Предыдущий трек" title="Предыдущий трек" data-icon="prev"></button>
+          <button id="local-toggle" class="primary" type="button" aria-label="Воспроизвести" title="Воспроизвести" data-icon="play"></button>
+          <button id="local-next" class="plain" type="button" aria-label="Следующий трек" title="Следующий трек" data-icon="next"></button>
+        </div>
+        <div class="timeline">
+          <span id="local-elapsed">0:00</span>
+          <input id="local-seek" type="range" min="0" max="1" step="0.1" value="0" aria-label="Позиция воспроизведения">
+          <span id="local-duration">0:00</span>
+        </div>
       </div>
-      <div class="timeline">
-        <span id="local-elapsed">0:00</span>
-        <input id="local-seek" type="range" min="0" max="1" step="0.1" value="0" aria-label="Позиция воспроизведения">
-        <span id="local-duration">—</span>
-      </div>
-      <label class="volume" data-icon="volume">
-        <input id="local-volume" type="range" min="0" max="1" step="0.01" value="1" aria-label="Громкость">
-      </label>
-      <div class="playback-tools">
-        <button id="panel-queue" class="plain" data-icon="queue" type="button" aria-label="Открыть очередь" title="Очередь"></button>
-        <button id="local-close" class="plain" type="button" aria-label="Закрыть плеер" title="Закрыть плеер">×</button>
+      <div class="player-right">
+        <div class="volume">
+          <button id="local-mute" class="plain" type="button" data-icon="volume" aria-label="Отключить звук" title="Отключить звук"></button>
+          <input id="local-volume" type="range" min="0" max="1" step="0.01" value="1" aria-label="Громкость">
+        </div>
+        <div class="playback-tools">
+          <button id="panel-queue" class="plain" data-icon="queue" type="button" aria-label="Открыть очередь" title="Очередь"></button>
+          <button id="local-close" class="plain" data-icon="close" type="button" aria-label="Закрыть плеер" title="Закрыть плеер"></button>
+        </div>
       </div>
     </div>
     <p id="local-message" class="form-message" role="status" hidden></p>

@@ -18,6 +18,15 @@ function localText(element, text) {
   if (element.textContent !== text) element.textContent = text;
 }
 
+function setRangeProgress(input) {
+  if (!input) return;
+  const min = Number(input.min) || 0;
+  const max = Number(input.max) || 1;
+  const val = Number(input.value) || 0;
+  const pct = max > min ? Math.max(0, Math.min(100, ((val - min) / (max - min)) * 100)) : 0;
+  input.style.setProperty("--progress", pct.toFixed(2) + "%");
+}
+
 function renderPlayback(snapshot, error = "") {
   localPlayback = snapshot;
   if (flow) flowEvent(snapshot);
@@ -40,20 +49,27 @@ function renderPlayback(snapshot, error = "") {
   localToggle.disabled = !hasTrack || waiting || Boolean(service && stopped);
   const canPlay = stopped || snapshot.paused;
   const toggleLabel = canPlay ? "Воспроизвести" : "Пауза";
-  localText(localToggle, canPlay ? "▶" : "Ⅱ");
+  setButtonIcon(localToggle, canPlay ? "play" : "pause");
+  localToggle.dataset.state = canPlay ? "paused" : "playing";
   localToggle.setAttribute("aria-label", toggleLabel);
   localToggle.title = toggleLabel;
 
   const duration = snapshot?.duration;
-  localSeek.disabled = stopped || waiting || !snapshot?.seekable || !(duration > 0);
-  const position = snapshot?.position || 0;
+  const hasDuration = hasTrack && Number.isFinite(duration) && duration > 0;
+  const position = snapshot?.position;
+  const safePos = hasTrack && Number.isFinite(position) && position > 0 ? position : 0;
+  localSeek.disabled = stopped || waiting || !snapshot?.seekable || !hasDuration;
   if (!localSeek.matches(":active")) {
-    localSeek.max = duration > 0 ? duration : 1;
-    localSeek.value = position;
-    localText($("local-elapsed"), localTime(position));
+    localSeek.max = hasDuration ? duration : 1;
+    localSeek.value = hasDuration ? Math.min(safePos, duration) : 0;
+    localText($("local-elapsed"), hasTrack ? localTime(safePos) : "0:00");
+    setRangeProgress(localSeek);
   }
-  localText($("local-duration"), duration == null ? "—" : localTime(duration));
-  if (!localVolume.matches(":active")) localVolume.value = snapshot?.volume ?? 1;
+  localText($("local-duration"), hasDuration ? localTime(duration) : "0:00");
+  if (!localVolume.matches(":active")) {
+    localVolume.value = snapshot?.volume ?? 1;
+    setRangeProgress(localVolume);
+  }
   localVolume.disabled = !hasTrack;
   updatePanel();
   publishMedia(snapshot);
@@ -175,9 +191,17 @@ $("local-prev").addEventListener("click", () => controlPlayback("previous"));
 $("local-next").addEventListener("click", () => controlPlayback("next"));
 $("local-close").addEventListener("click", () => controlPlayback("close"));
 localToggle.addEventListener("click", togglePanel);
-localSeek.addEventListener("input", () => localText($("local-elapsed"), localTime(localSeek.valueAsNumber)));
+localSeek.addEventListener("input", () => {
+  localText($("local-elapsed"), localTime(localSeek.valueAsNumber));
+  setRangeProgress(localSeek);
+});
 localSeek.addEventListener("change", () => controlPlayback("seek", { seconds: localSeek.valueAsNumber }));
+localVolume.addEventListener("input", () => setRangeProgress(localVolume));
 localVolume.addEventListener("change", () => controlPlayback("volume", { value: localVolume.valueAsNumber }));
+window.addEventListener("DOMContentLoaded", () => {
+  setRangeProgress(localSeek);
+  setRangeProgress(localVolume);
+});
 
 async function watchPlayback() {
   try {

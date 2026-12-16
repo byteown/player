@@ -6,42 +6,70 @@ use crate::{
     session_vault::SessionVault,
 };
 use player_library::Service;
-use player_services::{Accounts, Authorization, Error, youtube::YouTube};
+use player_services::{
+    Accounts, Authorization, Catalog, Error, youtube::YouTube, youtube_music::YouTubeMusic,
+};
+
+pub(super) enum Adapter {
+    Music(YouTubeMusic),
+    DataApi(YouTube),
+}
 
 pub(super) struct Provider {
     scope: String,
-    creds: AppCredentials,
-    adapter: YouTube,
+    creds: Option<AppCredentials>,
+    adapter: Adapter,
+}
+
+pub enum YoutubeBegin {
+    Window,
+    Browser(url::Url),
 }
 
 impl Client {
     fn with_youtube<T>(
         &self,
-        operation: impl FnOnce(&SavedSession, &AppCredentials, &mut YouTube) -> Result<T, ClientError>,
+        operation: impl FnOnce(
+            &SavedSession,
+            Option<&AppCredentials>,
+            &mut Adapter,
+        ) -> Result<T, ClientError>,
     ) -> Result<T, ClientError> {
         let session = self.active_session()?;
         let creds = provider_config::load_credentials(
             Service::YouTube,
             self.base_url.as_str(),
             &session.login,
-        )?
-        .ok_or(ClientError::YoutubeConfiguration)?;
-        let secret = creds
-            .client_secret
-            .clone()
-            .ok_or(ClientError::YoutubeConfiguration)?;
-        let scope = format!(
-            "youtube/{}/{}/{}",
-            self.base_url, session.login, creds.client_id
-        );
+        )?;
+        let scope = match creds.as_ref() {
+            Some(custom) => format!(
+                "youtube/{}/{}/{}",
+                self.base_url, session.login, custom.client_id
+            ),
+            None => format!("ytmusic/{}/{}", self.base_url, session.login),
+        };
         let mut service = self.youtube.lock().map_err(|_| ClientError::Unexpected)?;
         if service
             .as_ref()
             .is_none_or(|provider| provider.scope != scope || provider.creds != creds)
         {
             let vault = SessionVault::new(&scope);
-            let adapter = YouTube::new(&creds.client_id, secret, Box::new(vault))
-                .map_err(|_| ClientError::YoutubeConfiguration)?;
+            let adapter = match creds.as_ref() {
+                Some(custom) => {
+                    let secret = custom
+                        .client_secret
+                        .clone()
+                        .ok_or(ClientError::YoutubeConfiguration)?;
+                    Adapter::DataApi(
+                        YouTube::new(&custom.client_id, secret, Box::new(vault))
+                            .map_err(|_| ClientError::YoutubeConfiguration)?,
+                    )
+                }
+                None => Adapter::Music(
+                    YouTubeMusic::new(Box::new(vault))
+                        .map_err(|_| ClientError::YoutubeUnavailable)?,
+                ),
+            };
             *service = Some(Provider {
                 scope,
                 creds: creds.clone(),
@@ -49,43 +77,57 @@ impl Client {
             });
         }
         let provider = service.as_mut().expect("YouTube is initialized");
-        operation(&session, &provider.creds, &mut provider.adapter)
+        operation(&session, provider.creds.as_ref(), &mut provider.adapter)
     }
 
     pub fn youtube_status(&self) -> Result<ConnectionStatus, ClientError> {
-        match self.with_youtube(|session, creds, adapter| {
-            self.provider_status(session, adapter, creds, provider_error)
-        }) {
-            Err(ClientError::YoutubeConfiguration) => Ok(ConnectionStatus::unconfigured(
-                provider_config::is_env_locked_for(Service::YouTube),
-            )),
-            other => other,
-        }
+        self.with_youtube(|session, creds, adapter| match adapter {
+            Adapter::Music(ytm) => {
+                self.provider_status(session, ytm, creds, "webview_ytmusic", provider_error)
+            }
+            Adapter::DataApi(yt) => {
+                self.provider_status(session, yt, creds, "oauth_google", provider_error)
+            }
+        })
     }
 
-    pub fn youtube_begin(&self) -> Result<url::Url, ClientError> {
-        self.with_youtube(|_, _, adapter| {
-            match adapter.begin_connect().map_err(provider_error)? {
-                Authorization::Browser { url } => Ok(url),
+    pub fn youtube_begin(&self) -> Result<YoutubeBegin, ClientError> {
+        self.with_youtube(|_, _, adapter| match adapter {
+            Adapter::Music(_) => Ok(YoutubeBegin::Window),
+            Adapter::DataApi(yt) => match yt.begin_connect().map_err(provider_error)? {
+                Authorization::Browser { url } => Ok(YoutubeBegin::Browser(url)),
                 _ => Err(ClientError::YoutubeUnavailable),
-            }
+            },
+        })
+    }
+
+    pub fn youtube_complete_cookies(&self, cookie_header: String) -> Result<(), ClientError> {
+        self.with_youtube(|_, _, adapter| match adapter {
+            Adapter::Music(ytm) => ytm
+                .connect_with_cookies(&cookie_header)
+                .map(|_| ())
+                .map_err(provider_error),
+            Adapter::DataApi(_) => Err(ClientError::YoutubeConfiguration),
         })
     }
 
     pub fn youtube_cancel(&self) -> Result<(), ClientError> {
         self.with_youtube(|_, _, adapter| {
-            adapter.cancel_connect();
+            if let Adapter::DataApi(yt) = adapter {
+                yt.cancel_connect();
+            }
             Ok(())
         })
     }
 
     pub fn youtube_finish(&self) -> Result<bool, ClientError> {
-        self.with_youtube(|_, _, adapter| {
-            match adapter.finish_connect(Duration::from_millis(100)) {
+        self.with_youtube(|_, _, adapter| match adapter {
+            Adapter::Music(_) => Ok(false),
+            Adapter::DataApi(yt) => match yt.finish_connect(Duration::from_millis(100)) {
                 Ok(_) => Ok(true),
                 Err(Error::PendingAuthorization) => Ok(false),
                 Err(error) => Err(provider_error(error)),
-            }
+            },
         })
     }
 
@@ -93,31 +135,39 @@ impl Client {
         &self,
         query: &str,
     ) -> Result<Vec<player_library::Track>, ClientError> {
-        use player_services::Catalog;
-        self.with_youtube(|_, _, adapter| {
-            adapter
-                .restore()
-                .map_err(provider_error)?
-                .ok_or(ClientError::YoutubeDisconnected)?;
-            adapter
-                .search(query, std::num::NonZeroUsize::new(12).unwrap())
-                .map_err(provider_error)
+        self.with_youtube(|_, _, adapter| match adapter {
+            Adapter::Music(ytm) => {
+                ytm.restore()
+                    .map_err(provider_error)?
+                    .ok_or(ClientError::YoutubeDisconnected)?;
+                ytm.search(query, std::num::NonZeroUsize::new(12).unwrap())
+                    .map_err(provider_error)
+            }
+            Adapter::DataApi(yt) => {
+                yt.restore()
+                    .map_err(provider_error)?
+                    .ok_or(ClientError::YoutubeDisconnected)?;
+                yt.search(query, std::num::NonZeroUsize::new(12).unwrap())
+                    .map_err(provider_error)
+            }
         })
     }
 
     pub fn youtube_import(&self) -> Result<(), ClientError> {
-        self.with_youtube(|session, _, adapter| {
-            self.import_provider(
-                session,
-                adapter,
-                provider_error,
-                ClientError::YoutubeConflict,
-            )
+        self.with_youtube(|session, _, adapter| match adapter {
+            Adapter::Music(ytm) => {
+                self.import_provider(session, ytm, provider_error, ClientError::YoutubeConflict)
+            }
+            Adapter::DataApi(yt) => {
+                self.import_provider(session, yt, provider_error, ClientError::YoutubeConflict)
+            }
         })
     }
+
     pub fn youtube_disconnect(&self) -> Result<(), ClientError> {
-        self.with_youtube(|session, _, adapter| {
-            self.disconnect_provider(session, adapter, provider_error)
+        self.with_youtube(|session, _, adapter| match adapter {
+            Adapter::Music(ytm) => self.disconnect_provider(session, ytm, provider_error),
+            Adapter::DataApi(yt) => self.disconnect_provider(session, yt, provider_error),
         })
     }
 }
