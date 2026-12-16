@@ -153,6 +153,8 @@ struct SearchTracks {
     results: Vec<YandexTrack>,
 }
 
+pub const DEFAULT_CLIENT_ID: &str = "23cabbbdc6cd418abb4b39c32c41195d";
+
 impl Yandex {
     pub fn new(
         client_id: &str,
@@ -179,15 +181,47 @@ impl Yandex {
         })
     }
 
+    pub fn new_default(vault: Box<dyn CredentialStore>) -> Result<Self, Error> {
+        Self::new(DEFAULT_CLIENT_ID, None, vault)
+    }
+
+    pub fn authorize_url(&self) -> Url {
+        let mut url = Url::parse(&format!("{OAUTH}/authorize")).expect("fixed Yandex OAuth URL");
+        url.query_pairs_mut()
+            .append_pair("response_type", "token")
+            .append_pair("client_id", &self.client_id);
+        url
+    }
+
+    pub fn complete_token_login(
+        &mut self,
+        access_token: &str,
+        expires_in: Option<u64>,
+    ) -> Result<ConnectionInfo, Error> {
+        if !valid_token(access_token) {
+            return Err(Error::InvalidResponse);
+        }
+        let info = self.profile(access_token)?;
+        let token = Token {
+            access_token: access_token.to_owned(),
+            refresh_token: None,
+            expires_in: expires_in.filter(|&secs| secs > 0).unwrap_or(31_536_000),
+        };
+        self.pending = None;
+        self.likes = None;
+        self.save_token(token, None, info.clone())?;
+        Ok(info)
+    }
+
     fn session(&self) -> Result<&Session, Error> {
         self.session.as_ref().ok_or(Error::AuthorizationRequired)
     }
 
     fn install(&mut self, session: Session) -> Result<(), Error> {
         let mut bytes = serde_json::to_vec(&session).map_err(|_| Error::InvalidResponse)?;
-        self.vault
-            .store(&mut bytes)
-            .map_err(|_| Error::Unavailable)?;
+        let stored = self.vault.store(&mut bytes);
+        bytes.fill(0);
+        stored.map_err(|_| Error::Unavailable)?;
         self.session = Some(session);
         Ok(())
     }
@@ -252,10 +286,10 @@ impl Yandex {
 
     fn refresh(&mut self) -> Result<(), Error> {
         let pending = self.session()?;
-        let refresh = pending
-            .refresh
-            .clone()
-            .ok_or(Error::AuthorizationRequired)?;
+        let Some(refresh) = pending.refresh.clone() else {
+            let _ = self.disconnect();
+            return Err(Error::AuthorizationRequired);
+        };
         let connection = pending.connection.clone();
         let response = self.token_request(vec![
             ("grant_type", "refresh_token"),
@@ -620,6 +654,34 @@ impl YandexTrack {
         Ok((id, track))
     }
 }
+pub fn parse_oauth_fragment(fragment: &str) -> Result<Option<(String, Option<u64>)>, Error> {
+    let mut access_token = None;
+    let mut expires_in = None;
+    let mut error = None;
+    for (key, value) in url::form_urlencoded::parse(fragment.as_bytes()) {
+        match key.as_ref() {
+            "access_token" => access_token = Some(value.into_owned()),
+            "expires_in" => expires_in = value.parse::<u64>().ok(),
+            "error" => error = Some(value.into_owned()),
+            _ => {}
+        }
+    }
+    if let Some(err) = error {
+        return Err(if err == "access_denied" {
+            Error::Cancelled
+        } else {
+            Error::AuthorizationRequired
+        });
+    }
+    let Some(token) = access_token else {
+        return Ok(None);
+    };
+    if !valid_token(&token) {
+        return Err(Error::InvalidResponse);
+    }
+    Ok(Some((token, expires_in)))
+}
+
 fn valid_token(value: &str) -> bool {
     (1..=4096).contains(&value.len()) && value.bytes().all(|b| b.is_ascii_graphic())
 }

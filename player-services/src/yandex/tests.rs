@@ -50,3 +50,42 @@ fn keeps_source_ids_and_order_from_the_library_revision() {
     assert_eq!(ids, ["22", "61"]);
     assert!(serde_json::from_value::<ResultBody<Likes>>(json!({"result":{}})).is_err());
 }
+
+#[test]
+fn builds_default_authorize_url_and_parses_oauth_fragments() {
+    struct NoStore;
+    impl CredentialStore for NoStore {
+        fn load(&self) -> std::io::Result<Option<Vec<u8>>> {
+            Ok(None)
+        }
+        fn store(&self, _payload: &mut [u8]) -> std::io::Result<()> {
+            Ok(())
+        }
+        fn clear(&self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let yandex = Yandex::new_default(Box::new(NoStore)).unwrap();
+    let url = yandex.authorize_url();
+    assert_eq!(url.scheme(), "https");
+    assert_eq!(url.host_str(), Some("oauth.yandex.ru"));
+    let params: std::collections::HashMap<_, _> = url.query_pairs().collect();
+    assert_eq!(params["response_type"], "token");
+    assert_eq!(params["client_id"], DEFAULT_CLIENT_ID);
+
+    assert_eq!(
+        parse_oauth_fragment("access_token=y0_test_token&token_type=bearer&expires_in=31536000")
+            .unwrap(),
+        Some(("y0_test_token".to_owned(), Some(31_536_000)))
+    );
+    assert_eq!(parse_oauth_fragment("foo=bar").unwrap(), None);
+    assert_eq!(
+        parse_oauth_fragment("error=access_denied"),
+        Err(Error::Cancelled)
+    );
+    assert_eq!(
+        parse_oauth_fragment("access_token=bad%20token"),
+        Err(Error::InvalidResponse)
+    );
+}

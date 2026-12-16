@@ -110,12 +110,25 @@ struct Matches {
     items: Vec<SpotifyTrack>,
 }
 
+pub const DEFAULT_CLIENT_ID: &str = "65b708073fc0480ea92a077233ca87bd";
+pub const DEFAULT_REDIRECT_PORT: u16 = 8898;
+pub const DEFAULT_REDIRECT_PATH: &str = "/login";
+
 impl Spotify {
     pub fn new(client_id: &str, vault: Box<dyn CredentialStore>) -> Result<Self, Error> {
         if client_id.len() != 32 || !client_id.bytes().all(|b| b.is_ascii_hexdigit()) {
             return Err(Error::InvalidResponse);
         }
         Self::build(client_id, None, vault)
+    }
+
+    pub fn new_default(vault: Box<dyn CredentialStore>) -> Result<Self, Error> {
+        Self::build_with_redirect(
+            DEFAULT_CLIENT_ID,
+            None,
+            Some((DEFAULT_REDIRECT_PORT, DEFAULT_REDIRECT_PATH)),
+            vault,
+        )
     }
 }
 impl Catalog for Spotify {

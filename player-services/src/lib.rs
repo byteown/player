@@ -10,6 +10,8 @@ pub mod spotify;
 pub mod yandex;
 #[cfg(feature = "youtube")]
 pub mod youtube;
+#[cfg(feature = "youtube")]
+pub mod youtube_music;
 
 pub use catalog::{
     Catalog, CatalogCapabilities, LikePage, LikeSnapshot, SyncLimits, read_all_likes,

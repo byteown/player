@@ -23,13 +23,20 @@ pub(super) struct PendingAuth {
 }
 
 impl PendingAuth {
-    pub fn start(
+    #[cfg(test)]
+    pub fn start(client_id: &str, authorization: Url, scope: &str) -> Result<(Self, Url), Error> {
+        Self::start_with_redirect(client_id, authorization, scope, None)
+    }
+
+    pub fn start_with_redirect(
         client_id: &str,
         mut authorization: Url,
         scope: &str,
+        fixed_redirect: Option<(u16, &str)>,
     ) -> Result<(Self, Url), Error> {
+        let (bind_port, callback_path) = fixed_redirect.unwrap_or((0, CALLBACK));
         let listener =
-            TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).map_err(|_| Error::Unavailable)?;
+            TcpListener::bind((Ipv4Addr::LOCALHOST, bind_port)).map_err(|_| Error::Unavailable)?;
         listener
             .set_nonblocking(true)
             .map_err(|_| Error::Unavailable)?;
@@ -37,7 +44,7 @@ impl PendingAuth {
             .local_addr()
             .map_err(|_| Error::Unavailable)?
             .port();
-        let redirect = Url::parse(&format!("http://127.0.0.1:{port}{CALLBACK}"))
+        let redirect = Url::parse(&format!("http://127.0.0.1:{port}{callback_path}"))
             .map_err(|_| Error::Unavailable)?;
         let verifier = secret()?;
         let state = secret()?;
@@ -133,7 +140,8 @@ fn parse_request(first: &str, redirect: &Url, state: &str) -> Result<String, Err
     else {
         return Err(Error::InvalidResponse);
     };
-    if !path.starts_with("/callback?") || path.contains('#') {
+    let expected = format!("{}?", redirect.path());
+    if !path.starts_with(&expected) || path.contains('#') {
         return Err(Error::InvalidResponse);
     }
     let url = redirect.join(path).map_err(|_| Error::InvalidResponse)?;
@@ -200,6 +208,25 @@ mod tests {
                 Err(Error::InvalidResponse)
             );
         }
+
+        let login_redirect = Url::parse("http://127.0.0.1:8898/login").unwrap();
+        assert_eq!(
+            parse_request(
+                "GET /login?state=known&code=spotify_ok HTTP/1.1\r\n",
+                &login_redirect,
+                "known"
+            )
+            .unwrap(),
+            "spotify_ok"
+        );
+        assert_eq!(
+            parse_request(
+                "GET /callback?state=known&code=wrongpath HTTP/1.1\r\n",
+                &login_redirect,
+                "known"
+            ),
+            Err(Error::InvalidResponse)
+        );
     }
 
     #[test]

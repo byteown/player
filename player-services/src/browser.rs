@@ -18,6 +18,7 @@ pub struct BrowserClient<P> {
     marker: std::marker::PhantomData<P>,
     secret: Option<String>,
     pub(crate) client_id: String,
+    fixed_redirect: Option<(u16, &'static str)>,
     agent: ureq::Agent,
     vault: Box<dyn CredentialStore>,
     session: Option<Session>,
@@ -47,6 +48,15 @@ impl<P: Api> BrowserClient<P> {
         secret: Option<String>,
         vault: Box<dyn CredentialStore>,
     ) -> Result<Self, Error> {
+        Self::build_with_redirect(client_id, secret, None, vault)
+    }
+
+    pub(crate) fn build_with_redirect(
+        client_id: &str,
+        secret: Option<String>,
+        fixed_redirect: Option<(u16, &'static str)>,
+        vault: Box<dyn CredentialStore>,
+    ) -> Result<Self, Error> {
         let agent = ureq::Agent::config_builder()
             .max_redirects(0)
             .timeout_global(Some(Duration::from_secs(8)))
@@ -57,6 +67,7 @@ impl<P: Api> BrowserClient<P> {
             marker: std::marker::PhantomData,
             secret,
             client_id: client_id.into(),
+            fixed_redirect,
             agent,
             vault,
             session: None,
@@ -180,10 +191,11 @@ impl<P: Api> Accounts for BrowserClient<P> {
     }
 
     fn begin_connect(&mut self) -> Result<Authorization, Error> {
-        let (pending, url) = PendingAuth::start(
+        let (pending, url) = PendingAuth::start_with_redirect(
             &self.client_id,
             Url::parse(P::AUTHORIZE).expect("fixed URL"),
             P::SCOPE,
+            self.fixed_redirect,
         )?;
         self.pending = Some(pending);
         Ok(Authorization::Browser { url })
