@@ -169,3 +169,20 @@ fn optional_spotify_fields_do_not_block_saved_tracks() {
     assert!(track.metadata.album.is_none());
     assert!(track.metadata.cover_url.is_some());
 }
+
+#[test]
+fn tries_other_spotify_images_if_preferred_url_is_rejected() {
+    let mut raw = item("1234567890123456789012", false);
+    raw["track"]["album"]["images"][1]["url"] = json!("http://example.test/unsafe");
+    let track = serde_json::from_value::<SavedItem>(raw)
+        .unwrap()
+        .track
+        .unwrap()
+        .into_track()
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        track.metadata.cover_url.as_deref(),
+        Some("https://i.scdn.co/image/big")
+    );
+}

@@ -112,3 +112,23 @@ fn builds_default_authorize_url_and_parses_oauth_fragments() {
     );
     assert_eq!(parse_oauth_input("   "), Err(Error::AuthorizationRequired));
 }
+
+#[test]
+fn uses_safe_album_art_when_track_cover_is_missing_or_invalid() {
+    for cover in [
+        json!(null),
+        json!("https://evil.example/%%"),
+        json!("avatars.yandex.net/x?secret=1"),
+    ] {
+        let raw = json!({"id": 42,"title":"Song","artists":[],"coverUri":cover,
+            "albums":[{"title":"Test","coverUri":"https://avatars.mds.yandex.net/art/%%"}]});
+        let (_, track) = serde_json::from_value::<YandexTrack>(raw)
+            .unwrap()
+            .into_track()
+            .unwrap();
+        assert_eq!(
+            track.metadata.cover_url.as_deref(),
+            Some("https://avatars.mds.yandex.net/art/200x200")
+        );
+    }
+}

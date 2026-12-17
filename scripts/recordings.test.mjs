@@ -57,3 +57,22 @@ test("search retains the sorted order and invalidates on filter and snapshot cha
  assert.equal(visibleRows(rows,"all","","newest")[0].track.track_id,"2");
  assert.equal(visibleRows(rows.slice(0,1),"all","","newest")[0].track.track_id,"3");
 });
+
+test("cover falls back to another source, then artwork, and resets on reuse",()=>{
+ const a=entry("spotify",1), b=entry("yandex_music",1);
+ a.track.metadata.cover_url="https://i.scdn.co/image/a";
+ b.track.metadata.cover_url="https://avatars.yandex.net/c";
+ const row=libraryRows({recordings:[{sources:[a,b]}],hidden:[]})[0];
+ const bind=runInNewContext(code+"\n;bindCover",{});
+ const image={dataset:{},getAttribute(){return this.src;}};
+ bind(image,row.sources[0]);
+ assert.equal(image.src,a.track.metadata.cover_url);
+ image.onerror();
+ assert.equal(image.src,b.track.metadata.cover_url);
+ image.onerror();
+ assert.equal(image.src,"artwork.svg");
+ bind(image,row.sources[1],false);
+ assert.equal(image.src,b.track.metadata.cover_url);
+ bind(image,null,false);
+ assert.equal(image.src,"artwork.svg");
+});

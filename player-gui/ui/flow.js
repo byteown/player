@@ -30,7 +30,7 @@ async function prefetch(session) {
         if (flow !== session) return;
         session.model.offer(seed, results.map(({source,metadata})=>({
           service:source.service,track_id:source.track_id,title:metadata.title,
-          artist:metadata.artists.join(", "),version:metadata.version,eligible:true
+          artist:metadata.artists.join(", "),version:metadata.version,cover:metadata.cover_url,eligible:true
         })));
       } catch {
         session.model.failedServices.add(seed.service);

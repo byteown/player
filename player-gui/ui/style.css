@@ -490,7 +490,7 @@ th:last-child { width: 96px; }
   place-items: center;
   background: rgba(16, 16, 26, 0.72);
   color: #f6f4fc;
-  opacity: 0.88;
+  opacity: 0;
   transition: transform .15s ease, background-color .15s ease, color .15s ease, opacity .15s ease;
 }
 .cover-play .glyph { width: 13px; height: 13px; }

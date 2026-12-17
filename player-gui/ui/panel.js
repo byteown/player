@@ -102,8 +102,7 @@ function updatePanel() {
   }
   const track = playingTrack();
   const cover = $("playing-cover");
-  const url = track?.cover || "artwork.svg";
-  if (cover.dataset.cover !== url) cover.src = cover.dataset.cover = url;
+  bindCover(cover,track,false);
   localText($("playing-artist"),track?.artist || "");
   const like = $("playing-like");
   like.hidden = !track || guestMode || track.service === "local" || Boolean(flow);
@@ -157,9 +156,6 @@ window.addEventListener("DOMContentLoaded",()=>{
   $("panel-queue").addEventListener("click",()=>$("open-queue").click());
   $("local-mute")?.addEventListener("click",toggleMute);
   $("nav-connections").addEventListener("click",()=>$("open-connections").click());
-  $("playing-cover").addEventListener("error",()=>{
-    if ($("playing-cover").getAttribute("src") !== "artwork.svg") $("playing-cover").src="artwork.svg";
-  });
   $("playing-like").addEventListener("click",()=>{
     const track = playingTrack();
     if (!track || !library || guestMode) return;

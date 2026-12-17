@@ -36,6 +36,11 @@ function libraryRows(view) {
       album:metadata.album, version:metadata.version, duration:metadata.duration_ms,
       cover:metadata.cover_url, own, imported
     }));
+    if (tracks.length > 1) {
+      for (const track of tracks) {
+        track.alternateCover = tracks.find(other => other.cover && other.cover !== track.cover)?.cover;
+      }
+    }
     return searchable(tracks, tracks.some(track => track.imported && hidden.has(sourceKey(track))));
   });
 }
@@ -99,8 +104,22 @@ async function toggleHidden(row) {
 // Chromium may fetch every new src on an already loaded lazy image.
 // Delay assigning the URL until the row is near the scroll viewport.
 let coverObserver;
-function bindCover(image, url) {
-  if (image.dataset.cover === url) return;
+function bindCover(image, track, lazy = true) {
+  const url = track?.cover || track?.alternateCover || "artwork.svg";
+  const alternate = track?.alternateCover || "artwork.svg";
+  if (image.dataset.cover === url && image.dataset.alternate === alternate) return;
+  coverObserver?.unobserve(image);
+  image.dataset.cover = url;
+  image.dataset.alternate = alternate;
+  image.onerror = () => {
+    const current = image.getAttribute("src");
+    if (current === "artwork.svg") return;
+    image.src = current === url && alternate !== url ? alternate : "artwork.svg";
+  };
+  if (!lazy || url === "artwork.svg" || typeof IntersectionObserver === "undefined") {
+    image.src = url;
+    return;
+  }
   coverObserver ??= new IntersectionObserver(entries=>{
     for (const {target,isIntersecting} of entries) {
       if (!isIntersecting || !target.isConnected) continue;
@@ -108,10 +127,8 @@ function bindCover(image, url) {
       target.src = target.dataset.cover;
     }
   }, {root:$("workspace"),rootMargin:"320px 0px"});
-  coverObserver.unobserve(image);
-  image.dataset.cover = url;
   if (image.getAttribute("src") !== "artwork.svg") image.src = "artwork.svg";
-  if (url !== "artwork.svg") coverObserver.observe(image);
+  coverObserver.observe(image);
 }
 
 function trackRow() {
@@ -162,10 +179,6 @@ function trackRow() {
   const image = document.createElement("img");
   image.alt = "";
   image.referrerPolicy = "no-referrer";
-  image.loading = "lazy";
-  image.addEventListener("error", () => {
-    if (image.getAttribute("src") !== "artwork.svg") image.src = "artwork.svg";
-  });
   coverButton.append(image, coverOverlay);
   const text = document.createElement("div");
   text.className = "track-text";
@@ -209,8 +222,7 @@ function trackRow() {
       line.title = value;
       line.hidden = !value;
     }
-    const cover = track.cover || row.sources.find(s => s.cover)?.cover || "artwork.svg";
-    bindCover(image,cover);
+    bindCover(image,track);
     const origin = [track.own && "Player", track.imported && name].filter(Boolean).join(", ");
     localText(note,"Лайк · " + origin);
     if (row.sources.length === 1) {

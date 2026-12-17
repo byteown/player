@@ -135,6 +135,7 @@ struct YandexTrack {
     title: String,
     version: Option<String>,
     cover_uri: Option<String>,
+    og_image: Option<String>,
     artists: Vec<Artist>,
     albums: Vec<Album>,
     duration_ms: Option<u64>,
@@ -144,8 +145,11 @@ struct Artist {
     name: String,
 }
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct Album {
     title: String,
+    cover_uri: Option<String>,
+    og_image: Option<String>,
 }
 #[derive(Deserialize)]
 struct Search {
@@ -647,9 +651,8 @@ impl YandexTrack {
                 version: self.version.filter(|s| !s.trim().is_empty()),
                 album: self
                     .albums
-                    .into_iter()
-                    .next()
-                    .map(|a| a.title)
+                    .first()
+                    .map(|a| a.title.clone())
                     .filter(|s| !s.trim().is_empty()),
                 duration_ms: self.duration_ms.filter(|ms| *ms > 0),
                 ..Default::default()
@@ -658,11 +661,27 @@ impl YandexTrack {
         if !track.is_valid() {
             return Err(Error::InvalidResponse);
         }
-        if let Some(cover) = self.cover_uri.filter(|s| !s.contains("://")) {
-            track.metadata.cover_url = Some(format!("https://{}", cover.replace("%%", "200x200")));
-            if !track.is_valid() {
-                track.metadata.cover_url = None;
+        let covers = [self.cover_uri, self.og_image].into_iter().chain(
+            self.albums
+                .into_iter()
+                .flat_map(|a| [a.cover_uri, a.og_image]),
+        );
+        for cover in covers.flatten() {
+            let raw = cover.trim();
+            let path = raw
+                .strip_prefix("https://")
+                .or_else(|| raw.strip_prefix("//"))
+                .unwrap_or(raw);
+            if !path.starts_with("avatars.yandex.net/")
+                && !path.starts_with("avatars.mds.yandex.net/")
+            {
+                continue;
             }
+            track.metadata.cover_url = Some(format!("https://{}", path.replace("%%", "200x200")));
+            if track.is_valid() {
+                break;
+            }
+            track.metadata.cover_url = None;
         }
         Ok((id, track))
     }

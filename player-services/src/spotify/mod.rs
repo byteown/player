@@ -392,17 +392,14 @@ impl SpotifyTrack {
             },
         };
         normalize_metadata(&mut result)?;
-        if let Some(image) = self
-            .album
-            .images
-            .into_iter()
-            .filter(|image| image.width.is_none_or(|w| w >= 64))
-            .min_by_key(|image| image.width.unwrap_or(u32::MAX))
-        {
+        let mut images = self.album.images;
+        images.sort_by_key(|image| image.width.unwrap_or(u32::MAX).abs_diff(160));
+        for image in images {
             result.metadata.cover_url = Some(image.url);
-            if !result.is_valid() {
-                result.metadata.cover_url = None;
+            if result.is_valid() {
+                break;
             }
+            result.metadata.cover_url = None;
         }
         Ok(Some(result))
     }
