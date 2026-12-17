@@ -1,5 +1,16 @@
 # Проверки
 
+## Исправления воспроизведения, обложек, громкости и UX «Коллекции» · 17 декабря 2026
+
+Windows x64. Автоматические проверки Rust после финальных правок:
+
+- `cargo fmt --all --check`, `cargo check --workspace --locked`, `cargo check -p player-services --no-default-features --locked`, `cargo check -p player-gui --no-default-features --locked` и `cargo clippy --workspace --all-targets --locked -- -D warnings` прошли без замечаний.
+- `cargo test --workspace --locked`: 95 тестов пройдено (0 провалено, 0 пропущено), включая тесты перцептивной кривой громкости (`player-core`, `player-services`), проверки `country_restrictions_and_alternative_uri_resolve_cleanly`, разбора строковых/поддоменных обложек Яндекса и `ShortTrack.album_id`, дедупликации `prefetch` в `yandex::playback` и AVIF/fallback в `remote_cover`.
+- `cargo test -p player-services --all-features --locked`: 32 теста пройдено (28 unit + 4 `catalog`).
+- `cargo build --workspace --locked`: debug-сборка workspace прошла успешно.
+
+Ограничения среды: на этой машине Windows не установлен `node.exe`, поэтому `node --check`, `node --test scripts/*.test.mjs` и `node scripts/windows-smoke.mjs` не запускались и требуют повторения на хосте с Node.js; ручная проверка на реальных аккаунтах Spotify и Яндекс Музыки (время старта, обложки, воспроизведение Spotify, громкость на слух и интерфейс) остаётся за владельцем.
+
 ## Исправления сессий macOS, импорта Spotify, обложек и скорости Яндекс Музыки · 17 декабря 2026
 
 macOS arm64. Все автоматические проверки прошли после финальных правок:
