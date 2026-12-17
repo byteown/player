@@ -98,7 +98,7 @@ impl Read for Progressive {
                     .map_err(|e| io::Error::new(e.kind(), "download failed"));
             }
             buf = changed
-                .wait_timeout(buf, Duration::from_millis(40))
+                .wait_timeout(buf, Duration::from_millis(10))
                 .unwrap()
                 .0;
         }

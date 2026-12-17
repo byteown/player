@@ -111,3 +111,29 @@ test("late local artwork never replaces a newer track or a signed-out panel",asy
  await new Promise(setImmediate);
  assert.equal(image.src,"artwork.svg");
 });
+
+test("remote_cover fallback recovers failed CDN cover and ignores stale row reuse",async()=>{
+ const requests=[];
+ const bind=runInNewContext(code+"\n;bindCover",{
+   invoke:(cmd,args)=>new Promise(resolve=>requests.push({cmd,args,resolve}))
+ });
+ const image={dataset:{},getAttribute(){return this.src;}};
+ const trackA={service:"yandex_music",track_id:"1",cover:"https://avatars.yandex.net/a/200x200"};
+ const trackB={service:"yandex_music",track_id:"2",cover:"https://avatars.yandex.net/b/200x200"};
+ bind(image,trackA,false);
+ assert.equal(image.src,trackA.cover);
+ image.onerror();
+ assert.equal(requests.length,1);
+ assert.equal(requests[0].cmd,"remote_cover");
+ assert.equal(requests[0].args.url,trackA.cover);
+ requests[0].resolve("data:image/jpeg;base64,abc");
+ await new Promise(setImmediate);
+ assert.equal(image.src,"data:image/jpeg;base64,abc");
+
+ bind(image,trackB,false);
+ image.onerror();
+ bind(image,trackA,false);
+ requests[1].resolve("data:image/jpeg;base64,stale");
+ await new Promise(setImmediate);
+ assert.equal(image.src,trackA.cover);
+});

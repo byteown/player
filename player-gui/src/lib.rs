@@ -91,6 +91,115 @@ async fn local_cover(
     .await
 }
 
+const MAX_REMOTE_COVER_BYTES: usize = 2 * 1024 * 1024;
+const MAX_REMOTE_COVER_CACHE: usize = 512;
+
+fn cover_mime(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.starts_with(&[0xff, 0xd8, 0xff]) {
+        Some("image/jpeg")
+    } else if bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a]) {
+        Some("image/png")
+    } else if bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        Some("image/webp")
+    } else if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+        Some("image/gif")
+    } else {
+        None
+    }
+}
+
+fn remote_cover_sync(url: &str) -> Option<String> {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    use std::{
+        collections::HashMap,
+        io::Read,
+        sync::{Mutex, OnceLock},
+        time::Duration,
+    };
+
+    if !player_library::valid_cover(url) {
+        return None;
+    }
+
+    static CACHE: OnceLock<Mutex<HashMap<String, String>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(guard) = cache.lock()
+        && let Some(cached) = guard.get(url)
+    {
+        return Some(cached.clone());
+    }
+
+    static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
+    let agent = AGENT.get_or_init(|| {
+        ureq::Agent::config_builder()
+            .max_redirects(0)
+            .timeout_connect(Some(Duration::from_secs(5)))
+            .timeout_recv_response(Some(Duration::from_secs(5)))
+            .timeout_global(Some(Duration::from_secs(10)))
+            .http_status_as_error(false)
+            .build()
+            .into()
+    });
+
+    let mut current = url::Url::parse(url).ok()?;
+    let mut response = None;
+    for _ in 0..4 {
+        let res = agent.get(current.as_str()).call().ok()?;
+        match res.status().as_u16() {
+            200 => {
+                response = Some(res);
+                break;
+            }
+            301 | 302 | 303 | 307 | 308 => {
+                let location = res.headers().get("Location")?.to_str().ok()?;
+                let next = current.join(location).ok()?;
+                if !player_library::valid_cover(next.as_str()) {
+                    return None;
+                }
+                current = next;
+            }
+            _ => return None,
+        }
+    }
+    let response = response?;
+    if response
+        .body()
+        .content_length()
+        .is_some_and(|len| len > MAX_REMOTE_COVER_BYTES as u64)
+    {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    response
+        .into_body()
+        .into_reader()
+        .take((MAX_REMOTE_COVER_BYTES + 1) as u64)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    if bytes.len() > MAX_REMOTE_COVER_BYTES {
+        return None;
+    }
+    let mime = cover_mime(&bytes)?;
+    let data_url = format!("data:{mime};base64,{}", STANDARD.encode(&bytes));
+    if let Ok(mut guard) = cache.lock() {
+        if guard.len() >= MAX_REMOTE_COVER_CACHE {
+            guard.clear();
+        }
+        guard.insert(url.to_owned(), data_url.clone());
+    }
+    Some(data_url)
+}
+
+#[tauri::command]
+async fn remote_cover(url: String) -> Result<Option<String>, ClientError> {
+    if !player_library::valid_cover(&url) {
+        return Ok(None);
+    }
+    tauri::async_runtime::spawn_blocking(move || remote_cover_sync(&url))
+        .await
+        .map_err(|_| ClientError::Unexpected)
+}
+
 #[tauri::command]
 async fn choose_audio(
     app: AppHandle,
@@ -421,6 +530,16 @@ async fn play_yandex(
 }
 
 #[tauri::command]
+fn prefetch_yandex(server: State<'_, Arc<ServerManager>>, track_id: String) {
+    #[cfg(feature = "yandex-playback")]
+    {
+        server.client().yandex_prefetch(&track_id);
+    }
+    #[cfg(not(feature = "yandex-playback"))]
+    let _ = (server, track_id);
+}
+
+#[tauri::command]
 async fn sign_out(
     server: State<'_, Arc<ServerManager>>,
     audio: State<'_, audio::Playback>,
@@ -650,6 +769,7 @@ pub fn run() {
             yandex_disconnect,
             yandex_embedded_available,
             play_yandex,
+            prefetch_yandex,
             guest_active,
             enter_guest,
             leave_guest,
@@ -668,6 +788,7 @@ pub fn run() {
             choose_audio,
             play_local,
             local_cover,
+            remote_cover,
             save_queue,
             load_queue,
             subscribe_playback,
@@ -675,4 +796,24 @@ pub fn run() {
         ])
         .run(tauri::generate_context!())
         .expect("Could not start Player");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{cover_mime, remote_cover_sync};
+
+    #[test]
+    fn remote_cover_validates_urls_and_detects_image_magic_bytes() {
+        assert_eq!(cover_mime(&[0xff, 0xd8, 0xff, 0xe0]), Some("image/jpeg"));
+        assert_eq!(
+            cover_mime(&[0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a]),
+            Some("image/png")
+        );
+        assert_eq!(cover_mime(b"RIFF\x00\x00\x00\x00WEBP"), Some("image/webp"));
+        assert_eq!(cover_mime(b"GIF89a\x01\x00"), Some("image/gif"));
+        assert_eq!(cover_mime(b"<svg></svg>"), None);
+        assert!(remote_cover_sync("http://avatars.yandex.net/x").is_none());
+        assert!(remote_cover_sync("https://evil.example/x").is_none());
+        assert!(remote_cover_sync("https://avatars.yandex.net/x?token=1").is_none());
+    }
 }

@@ -136,6 +136,15 @@ function queueEvent(snapshot, notice = "") {
     if (Number.isFinite(snapshot.position)) queuePosition = snapshot.position;
     if (Number.isFinite(snapshot.volume)) queueVolume = snapshot.volume;
     checkpointQueue(snapshot.state === "paused");
+    if (snapshot.state === "playing" && !run.prefetched && !guestMode
+        && embeddedProviders.has("yandex_music") && typeof invoke === "function") {
+      run.prefetched = true;
+      const upcoming = queue.neighbor(1, true);
+      const nextYandex = upcoming?.sources?.find(t => t.service === "yandex_music");
+      if (nextYandex) {
+        void invoke("prefetch_yandex", { trackId: nextYandex.track_id }).catch(() => {});
+      }
+    }
   }
   if (snapshot.state === "error") {
     if (notice) run.lastError = notice;

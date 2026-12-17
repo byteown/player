@@ -15,7 +15,7 @@ use crate::{Accounts, Authorization, Catalog, CatalogCapabilities, Error, LikePa
 #[cfg(feature = "yandex-playback")]
 mod playback;
 #[cfg(feature = "yandex-playback")]
-pub use playback::{start_with_token, start_with_token_and_auth_reset};
+pub use playback::{prefetch_with_token, start_with_token, start_with_token_and_auth_reset};
 #[cfg(test)]
 mod tests;
 
@@ -129,6 +129,13 @@ impl Id {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
+struct YandexCover {
+    uri: Option<String>,
+    #[serde(default)]
+    items_uri: Vec<String>,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct YandexTrack {
     id: Id,
     available: Option<bool>,
@@ -136,6 +143,7 @@ struct YandexTrack {
     version: Option<String>,
     cover_uri: Option<String>,
     og_image: Option<String>,
+    cover: Option<YandexCover>,
     artists: Vec<Artist>,
     albums: Vec<Album>,
     duration_ms: Option<u64>,
@@ -150,6 +158,7 @@ struct Album {
     title: String,
     cover_uri: Option<String>,
     og_image: Option<String>,
+    cover: Option<YandexCover>,
 }
 #[derive(Deserialize)]
 struct Search {
@@ -661,30 +670,68 @@ impl YandexTrack {
         if !track.is_valid() {
             return Err(Error::InvalidResponse);
         }
-        let covers = [self.cover_uri, self.og_image].into_iter().chain(
-            self.albums
-                .into_iter()
-                .flat_map(|a| [a.cover_uri, a.og_image]),
-        );
-        for cover in covers.flatten() {
-            let raw = cover.trim();
-            let path = raw
-                .strip_prefix("https://")
-                .or_else(|| raw.strip_prefix("//"))
-                .unwrap_or(raw);
-            if !path.starts_with("avatars.yandex.net/")
-                && !path.starts_with("avatars.mds.yandex.net/")
-            {
-                continue;
-            }
-            track.metadata.cover_url = Some(format!("https://{}", path.replace("%%", "200x200")));
-            if track.is_valid() {
+        let track_cover = self
+            .cover
+            .into_iter()
+            .flat_map(|c| c.uri.into_iter().chain(c.items_uri));
+        let album_covers = self.albums.into_iter().flat_map(|a| {
+            [a.cover_uri, a.og_image].into_iter().flatten().chain(
+                a.cover
+                    .into_iter()
+                    .flat_map(|c| c.uri.into_iter().chain(c.items_uri)),
+            )
+        });
+        let covers = [self.cover_uri, self.og_image]
+            .into_iter()
+            .flatten()
+            .chain(track_cover)
+            .chain(album_covers);
+        for cover in covers {
+            if let Some(url) = normalize_cover_url(&cover) {
+                track.metadata.cover_url = Some(url);
                 break;
             }
-            track.metadata.cover_url = None;
         }
         Ok((id, track))
     }
+}
+
+fn normalize_cover_url(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    let without_scheme = if trimmed.len() >= 8 && trimmed[..8].eq_ignore_ascii_case("https://") {
+        &trimmed[8..]
+    } else if trimmed.len() >= 7 && trimmed[..7].eq_ignore_ascii_case("http://") {
+        &trimmed[7..]
+    } else if let Some(rest) = trimmed.strip_prefix("//") {
+        rest
+    } else {
+        trimmed
+    };
+    let (host, rest) = without_scheme.split_once('/')?;
+    if rest.is_empty() {
+        return None;
+    }
+    let host = host.to_ascii_lowercase();
+    if !matches!(
+        host.as_str(),
+        "avatars.yandex.net"
+            | "avatars.mds.yandex.net"
+            | "avatars.yandex.ru"
+            | "avatars.mds.yandex.ru"
+            | "avatars-fast.yandex.net"
+            | "avatars.dzeninfra.ru"
+    ) {
+        return None;
+    }
+    let formatted_rest = if rest.contains("%%") {
+        rest.replace("%%", "200x200")
+    } else if rest.ends_with('/') {
+        format!("{rest}200x200")
+    } else {
+        rest.to_owned()
+    };
+    let candidate = format!("https://{host}/{formatted_rest}");
+    player_library::valid_cover(&candidate).then_some(candidate)
 }
 pub fn parse_oauth_fragment(fragment: &str) -> Result<Option<(String, Option<u64>)>, Error> {
     let mut access_token = None;

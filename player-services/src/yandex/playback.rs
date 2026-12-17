@@ -1,7 +1,8 @@
 use std::{
+    collections::{HashMap, HashSet},
     io::Read,
     sync::{
-        Arc,
+        Arc, Mutex, OnceLock,
         atomic::{AtomicBool, AtomicU32, Ordering},
         mpsc::{self, Receiver, RecvTimeoutError, TryRecvError},
     },
@@ -21,6 +22,134 @@ use crate::{Error, Playback, PlaybackCapabilities, PlaybackSession, PlayerEvent,
 const MAX_XML: u64 = 32 * 1024;
 const MAX_AUDIO: usize = 64 * 1024 * 1024;
 const MAX_CANDIDATES: usize = 4;
+const DIRECT_CACHE_TTL: Duration = Duration::from_secs(45);
+const DIRECT_CACHE_MAX: usize = 8;
+
+struct CachedDirect {
+    codec: String,
+    url: Url,
+    expires_at: Instant,
+}
+
+fn api_agent() -> &'static ureq::Agent {
+    static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
+    AGENT.get_or_init(|| {
+        ureq::Agent::config_builder()
+            .max_redirects(0)
+            .timeout_connect(Some(Duration::from_secs(5)))
+            .timeout_recv_response(Some(Duration::from_secs(10)))
+            .timeout_global(Some(Duration::from_secs(15)))
+            .http_status_as_error(false)
+            .build()
+            .into()
+    })
+}
+
+fn cdn_agent() -> &'static ureq::Agent {
+    static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
+    AGENT.get_or_init(|| {
+        ureq::Agent::config_builder()
+            .max_redirects(0)
+            .timeout_connect(Some(Duration::from_secs(5)))
+            .timeout_recv_response(Some(Duration::from_secs(12)))
+            .timeout_per_read(Some(Duration::from_secs(12)))
+            .http_status_as_error(false)
+            .build()
+            .into()
+    })
+}
+
+fn direct_cache() -> &'static Mutex<HashMap<String, CachedDirect>> {
+    static CACHE: OnceLock<Mutex<HashMap<String, CachedDirect>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn prefetch_inflight() -> &'static Mutex<HashSet<String>> {
+    static INFLIGHT: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+    INFLIGHT.get_or_init(|| Mutex::new(HashSet::new()))
+}
+
+fn has_fresh_cached_direct(id: &str, now: Instant) -> bool {
+    let Ok(mut guard) = direct_cache().lock() else {
+        return false;
+    };
+    guard.retain(|_, entry| entry.expires_at > now);
+    guard.contains_key(id)
+}
+
+fn take_cached_direct(id: &str, now: Instant) -> Option<(String, Url)> {
+    let Ok(mut guard) = direct_cache().lock() else {
+        return None;
+    };
+    guard.retain(|_, entry| entry.expires_at > now);
+    guard.remove(id).map(|entry| (entry.codec, entry.url))
+}
+
+fn store_cached_direct(id: String, codec: String, url: Url, now: Instant) {
+    let Ok(mut guard) = direct_cache().lock() else {
+        return;
+    };
+    guard.retain(|_, entry| entry.expires_at > now);
+    if !guard.contains_key(&id)
+        && guard.len() >= DIRECT_CACHE_MAX
+        && let Some(oldest) = guard
+            .iter()
+            .min_by_key(|(_, entry)| entry.expires_at)
+            .map(|(key, _)| key.clone())
+    {
+        guard.remove(&oldest);
+    }
+    guard.insert(
+        id,
+        CachedDirect {
+            codec,
+            url,
+            expires_at: now + DIRECT_CACHE_TTL,
+        },
+    );
+}
+
+struct InflightGuard(String);
+impl Drop for InflightGuard {
+    fn drop(&mut self) {
+        if let Ok(mut guard) = prefetch_inflight().lock() {
+            guard.remove(&self.0);
+        }
+    }
+}
+
+pub fn prefetch_with_token(access_token: String, track_id: String) {
+    let Ok(id) = Id::String(track_id).into_id() else {
+        return;
+    };
+    if has_fresh_cached_direct(&id, Instant::now()) {
+        return;
+    }
+    let Ok(mut inflight) = prefetch_inflight().lock() else {
+        return;
+    };
+    if !inflight.insert(id.clone()) {
+        return;
+    }
+    drop(inflight);
+
+    let _ = thread::Builder::new()
+        .name("yandex-prefetch".into())
+        .spawn(move || {
+            let _guard = InflightGuard(id.clone());
+            let aborted = AtomicBool::new(false);
+            let Ok(choices) = fetch_download_info(api_agent(), &access_token, &id, &aborted) else {
+                return;
+            };
+            let Some(choice) = ordered_candidates(&choices).into_iter().next() else {
+                return;
+            };
+            let Ok(url) = resolve_candidate_url(cdn_agent(), choice, &aborted) else {
+                return;
+            };
+            store_cached_direct(id, choice.codec.clone(), url, Instant::now());
+        });
+}
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -150,16 +279,20 @@ fn load_track(
     if aborted.load(Ordering::Acquire) {
         return Err(Error::Cancelled);
     }
-    let api_agent: ureq::Agent = ureq::Agent::config_builder()
-        .max_redirects(0)
-        .timeout_connect(Some(Duration::from_secs(5)))
-        .timeout_recv_response(Some(Duration::from_secs(10)))
-        .timeout_global(Some(Duration::from_secs(15)))
-        .http_status_as_error(false)
-        .build()
-        .into();
+    let api = api_agent();
+    let cdn = cdn_agent();
 
-    let choices = match fetch_download_info(&api_agent, access_token, id, aborted) {
+    if let Some((codec, url)) = take_cached_direct(id, Instant::now()) {
+        match stream_direct_url(cdn, &codec, url, position, aborted, volume, paused) {
+            Ok(ready) => return Ok(ready),
+            Err(Error::Cancelled) => return Err(Error::Cancelled),
+            Err(error) => {
+                eprintln!("yandex prefetched playback fallback for track {id}: {error:?}");
+            }
+        }
+    }
+
+    let choices = match fetch_download_info(api, access_token, id, aborted) {
         Ok(choices) => choices,
         Err(error) => {
             if !matches!(error, Error::Cancelled) {
@@ -177,23 +310,12 @@ fn load_track(
         return Err(Error::TrackUnavailable);
     }
 
-    let cdn_agent: ureq::Agent = ureq::Agent::config_builder()
-        .max_redirects(0)
-        .timeout_connect(Some(Duration::from_secs(5)))
-        .timeout_recv_response(Some(Duration::from_secs(12)))
-        .timeout_per_read(Some(Duration::from_secs(12)))
-        .http_status_as_error(false)
-        .build()
-        .into();
-
     let mut last_error = Error::TrackUnavailable;
     for choice in candidates.into_iter().take(MAX_CANDIDATES) {
         if aborted.load(Ordering::Acquire) {
             return Err(Error::Cancelled);
         }
-        match try_candidate(
-            &api_agent, &cdn_agent, choice, position, aborted, volume, paused,
-        ) {
+        match try_candidate(cdn, choice, position, aborted, volume, paused) {
             Ok(ready) => return Ok(ready),
             Err(Error::Cancelled) => return Err(Error::Cancelled),
             Err(error) => {
@@ -275,8 +397,26 @@ fn codec_ext(codec: &str) -> &'static str {
     }
 }
 
+fn resolve_candidate_url(
+    cdn_agent: &ureq::Agent,
+    choice: &DownloadInfo,
+    aborted: &AtomicBool,
+) -> Result<Url, Error> {
+    let metadata_url = allowed_url(&choice.download_info_url)?;
+    if choice.direct {
+        Ok(metadata_url)
+    } else {
+        let xml = retrieve(cdn_agent, metadata_url, aborted)?
+            .into_body()
+            .with_config()
+            .limit(MAX_XML)
+            .read_to_string()
+            .map_err(|_| Error::InvalidResponse)?;
+        direct_link(&xml, &choice.codec)
+    }
+}
+
 fn try_candidate(
-    api_agent: &ureq::Agent,
     cdn_agent: &ureq::Agent,
     choice: &DownloadInfo,
     position: Duration,
@@ -284,21 +424,30 @@ fn try_candidate(
     volume: &AtomicU32,
     paused: &AtomicBool,
 ) -> Result<(Player, Option<Duration>), Error> {
-    let metadata_url = allowed_url(&choice.download_info_url)?;
-    let exact = if choice.direct {
-        metadata_url
-    } else {
-        let xml = retrieve(api_agent, metadata_url, aborted)?
-            .into_body()
-            .with_config()
-            .limit(MAX_XML)
-            .read_to_string()
-            .map_err(|_| Error::InvalidResponse)?;
-        direct_link(&xml, &choice.codec)?
-    };
+    let exact = resolve_candidate_url(cdn_agent, choice, aborted)?;
     if aborted.load(Ordering::Acquire) {
         return Err(Error::Cancelled);
     }
+    stream_direct_url(
+        cdn_agent,
+        &choice.codec,
+        exact,
+        position,
+        aborted,
+        volume,
+        paused,
+    )
+}
+
+fn stream_direct_url(
+    cdn_agent: &ureq::Agent,
+    codec: &str,
+    exact: Url,
+    position: Duration,
+    aborted: &Arc<AtomicBool>,
+    volume: &AtomicU32,
+    paused: &AtomicBool,
+) -> Result<(Player, Option<Duration>), Error> {
     let response = retrieve(cdn_agent, exact, aborted)?;
     let content_type = response
         .headers()
@@ -320,7 +469,7 @@ fn try_candidate(
     let detected_ext = if &prefix[4..] == b"ftyp" {
         "mp4"
     } else {
-        codec_ext(&choice.codec)
+        codec_ext(codec)
     };
     let stream = std::io::Cursor::new(prefix).chain(reader);
     let decoder = if detected_ext == "mp3" {
@@ -791,5 +940,41 @@ mod tests {
         assert!(paused.load(Ordering::Acquire));
         session.stop().unwrap();
         assert!(aborted.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn direct_url_cache_respects_ttl_and_capacity_bound() {
+        let base = Instant::now();
+        let url = Url::parse("https://s1.storage.yandex.net/get-mp3/test.mp3").unwrap();
+        if let Ok(mut guard) = direct_cache().lock() {
+            guard.clear();
+        }
+        store_cached_direct("1001".into(), "mp3".into(), url.clone(), base);
+        assert!(has_fresh_cached_direct(
+            "1001",
+            base + Duration::from_secs(10)
+        ));
+        assert!(!has_fresh_cached_direct(
+            "1001",
+            base + DIRECT_CACHE_TTL + Duration::from_secs(1)
+        ));
+
+        for i in 0..=DIRECT_CACHE_MAX {
+            store_cached_direct(
+                format!("200{i}"),
+                "mp3".into(),
+                url.clone(),
+                base + Duration::from_secs(i as u64),
+            );
+        }
+        let guard = direct_cache().lock().unwrap();
+        assert_eq!(guard.len(), DIRECT_CACHE_MAX);
+        assert!(!guard.contains_key("2000"));
+        assert!(guard.contains_key(&format!("200{DIRECT_CACHE_MAX}")));
+        drop(guard);
+
+        let hit = take_cached_direct("2001", base + Duration::from_secs(5));
+        assert_eq!(hit.as_ref().map(|(c, _)| c.as_str()), Some("mp3"));
+        assert!(take_cached_direct("2001", base + Duration::from_secs(5)).is_none());
     }
 }

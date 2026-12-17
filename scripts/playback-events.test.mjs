@@ -25,6 +25,10 @@ test("background notifications refresh native state",async()=>{
   channel.onmessage();
   await new Promise(setImmediate);
   assert.equal(calls.length,3);
+  context.document.hidden=false;
+  channel.onmessage();
+  await new Promise(setImmediate);
+  assert.equal(calls.length,4);
 });
 
 test("volume adjustments preserve level across track switches without cancelling loading",async()=>{

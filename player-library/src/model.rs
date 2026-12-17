@@ -96,7 +96,7 @@ fn valid_isrc(s: &str) -> bool {
 
 /// Cover links may eventually be fetched by a client on a different network.
 /// Keep private URLs, credentials and provider access tokens out of snapshots.
-fn valid_cover(value: &str) -> bool {
+pub fn valid_cover(value: &str) -> bool {
     if value.len() > 2048 {
         return false;
     }
@@ -117,6 +117,10 @@ fn valid_cover(value: &str) -> bool {
                     | "image-cdn-fa.spotifycdn.com"
                     | "avatars.yandex.net"
                     | "avatars.mds.yandex.net"
+                    | "avatars.yandex.ru"
+                    | "avatars.mds.yandex.ru"
+                    | "avatars-fast.yandex.net"
+                    | "avatars.dzeninfra.ru"
                     | "i.ytimg.com"
                     | "i1.ytimg.com"
                     | "lh3.googleusercontent.com"

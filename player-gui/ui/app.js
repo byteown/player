@@ -342,7 +342,7 @@ async function refresh(announce = false) {
   try {
     const revision = !guestMode && !announce && !library.pending ? library.revision : null;
     const updated = await invoke("library", {local:guestMode, force:announce, revision});
-    if (updated) setLibrary(updated);
+    if (updated) setLibrary(updated, announce);
     else status("Синхронизировано");
   } catch (error) {
     if (error === "signed_out") {

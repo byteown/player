@@ -271,6 +271,18 @@ impl Client {
         )
         .map_err(provider_error)
     }
+
+    #[cfg(feature = "yandex-playback")]
+    pub fn yandex_prefetch(&self, id: &str) {
+        let token = self
+            .yandex_token
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone();
+        if let Some(token) = token {
+            player_services::yandex::prefetch_with_token(token, id.to_owned());
+        }
+    }
 }
 
 fn provider_error(error: Error) -> ClientError {

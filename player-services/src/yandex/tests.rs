@@ -132,3 +132,31 @@ fn uses_safe_album_art_when_track_cover_is_missing_or_invalid() {
         );
     }
 }
+
+#[test]
+fn normalizes_http_trailing_slash_uppercase_hosts_and_nested_covers() {
+    for (raw, expected) in [
+        (
+            json!({"id": 1, "title": "A", "artists": [], "albums": [], "coverUri": "http://avatars.yandex.net/get-music-content/42/%%"}),
+            Some("https://avatars.yandex.net/get-music-content/42/200x200"),
+        ),
+        (
+            json!({"id": 2, "title": "B", "artists": [], "albums": [], "coverUri": "HTTPS://Avatars.Yandex.RU/get-music-content/42/"}),
+            Some("https://avatars.yandex.ru/get-music-content/42/200x200"),
+        ),
+        (
+            json!({"id": 3, "title": "C", "artists": [], "albums": [], "cover": {"uri": "//avatars.mds.yandex.ru/get-music-content/42/%%"}}),
+            Some("https://avatars.mds.yandex.ru/get-music-content/42/200x200"),
+        ),
+        (
+            json!({"id": 4, "title": "D", "artists": [], "albums": [], "coverUri": "https://avatars.yandex.net/get-music-content/42/200x200?secret=1"}),
+            None,
+        ),
+    ] {
+        let (_, track) = serde_json::from_value::<YandexTrack>(raw)
+            .unwrap()
+            .into_track()
+            .unwrap();
+        assert_eq!(track.metadata.cover_url.as_deref(), expected);
+    }
+}

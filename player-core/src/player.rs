@@ -26,7 +26,7 @@ pub struct Player {
     position: Arc<AtomicU64>,
     sample_rate: u32,
     channels: usize,
-    sender: Sender<DecoderCommand>,
+    sender: Option<Sender<DecoderCommand>>,
     handle: Option<JoinHandle<()>>,
     duration: Option<Duration>,
     decoder_done: Arc<AtomicBool>,
@@ -42,7 +42,9 @@ pub enum PlaybackFailure {
 impl Drop for Player {
     fn drop(&mut self) {
         self.running.store(false, Ordering::Relaxed);
+        self.sender.take();
         if let Some(handle) = self.handle.take() {
+            handle.thread().unpark();
             let _ = handle.join();
         }
     }
@@ -211,13 +213,19 @@ impl Player {
                         }
                         DecoderCommand::Seek(_) => {}
                         DecoderCommand::Load(part_decoder) => {
-                            if !clear_buffer(
-                                &decoder_done_gen,
-                                &clear_buf_gen,
-                                &running_gen,
-                                &finished_gen,
-                            ) {
+                            if decoder_gen.is_some()
+                                && !clear_buffer(
+                                    &decoder_done_gen,
+                                    &clear_buf_gen,
+                                    &running_gen,
+                                    &finished_gen,
+                                )
+                            {
                                 return;
+                            }
+                            if decoder_gen.is_none() {
+                                decoder_done_gen.store(false, Ordering::Release);
+                                finished_gen.store(false, Ordering::Release);
                             }
 
                             decoder_gen = Some(part_decoder);
@@ -263,13 +271,17 @@ impl Player {
                         decoder_done_gen.store(true, Ordering::Release);
 
                         loop {
-                            if let Ok(msg) = receiver.recv_timeout(Duration::from_millis(50)) {
-                                delayed_cmd = Some(msg);
-                                continue 'next;
-                            }
-
-                            if !running_gen.load(Ordering::Relaxed) {
-                                return;
+                            match receiver.recv_timeout(Duration::from_millis(50)) {
+                                Ok(msg) => {
+                                    delayed_cmd = Some(msg);
+                                    continue 'next;
+                                }
+                                Err(mpsc::RecvTimeoutError::Disconnected) => return,
+                                Err(mpsc::RecvTimeoutError::Timeout) => {
+                                    if !running_gen.load(Ordering::Relaxed) {
+                                        return;
+                                    }
+                                }
                             }
                         }
                     }
@@ -283,7 +295,7 @@ impl Player {
             finished,
             paused,
             volume,
-            sender,
+            sender: Some(sender),
             position,
             sample_rate,
             channels,
@@ -325,12 +337,13 @@ impl Player {
             .store(volume.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
     }
     pub fn seek(&self, value: Duration) {
-        if let Some(dur) = self.duration() {
-            let final_value = value.min(dur);
-
-            let _ = self.sender.send(DecoderCommand::Seek(final_value));
-        } else {
-            let _ = self.sender.send(DecoderCommand::Seek(value));
+        if let Some(sender) = &self.sender {
+            if let Some(dur) = self.duration() {
+                let final_value = value.min(dur);
+                let _ = sender.send(DecoderCommand::Seek(final_value));
+            } else {
+                let _ = sender.send(DecoderCommand::Seek(value));
+            }
         }
     }
     pub fn position(&self) -> Duration {
@@ -367,7 +380,9 @@ impl Player {
         self.position.store(0, Ordering::Relaxed);
         self.finished.store(false, Ordering::Relaxed);
 
-        let _ = self.sender.send(DecoderCommand::Load(decoder));
+        if let Some(sender) = &self.sender {
+            let _ = sender.send(DecoderCommand::Load(decoder));
+        }
 
         Ok(())
     }

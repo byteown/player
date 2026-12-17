@@ -113,10 +113,31 @@ function bindCover(image, track, lazy = true) {
   coverObserver?.unobserve(image);
   image.dataset.cover = url;
   image.dataset.alternate = alternate;
+  const triedProxy = new Set();
+  const advanceCover = (failed) => {
+    if (image.dataset.cover !== url || image.dataset.alternate !== alternate) return;
+    if (failed === url && alternate !== url && alternate !== "artwork.svg") {
+      image.src = alternate;
+      return;
+    }
+    delete image.dataset.cover;
+    image.src = "artwork.svg";
+  };
   image.onerror = () => {
     const current = image.getAttribute("src");
-    if (current === "artwork.svg") return;
-    image.src = current === url && alternate !== url ? alternate : "artwork.svg";
+    if (!current || current === "artwork.svg") return;
+    if (typeof invoke === "function" && current.startsWith("https://") && !triedProxy.has(current)) {
+      triedProxy.add(current);
+      invoke("remote_cover", { url: current })
+        .then((dataUrl) => {
+          if (image.dataset.cover !== url || image.dataset.alternate !== alternate) return;
+          if (dataUrl) image.src = dataUrl;
+          else advanceCover(current);
+        })
+        .catch(() => advanceCover(current));
+      return;
+    }
+    advanceCover(current);
   };
   if (!lazy || url === "artwork.svg" || typeof IntersectionObserver === "undefined") {
     image.src = url;
@@ -128,7 +149,7 @@ function bindCover(image, track, lazy = true) {
       coverObserver.unobserve(target);
       target.src = target.dataset.cover;
     }
-  }, {root:$("workspace"),rootMargin:"320px 0px"});
+  }, {root:null,rootMargin:"320px 0px"});
   if (image.getAttribute("src") !== "artwork.svg") image.src = "artwork.svg";
   coverObserver.observe(image);
 }

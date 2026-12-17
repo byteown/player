@@ -181,7 +181,16 @@ impl LocalPlayback {
                 || self.drained.is_some()
                 || self.service.as_ref().is_some_and(|p| p.session.is_some())
             {
-                match receiver.recv_timeout(Duration::from_millis(100)) {
+                let timeout = if self
+                    .service
+                    .as_ref()
+                    .is_some_and(|p| p.state == PlayerState::Loading)
+                {
+                    Duration::from_millis(25)
+                } else {
+                    Duration::from_millis(100)
+                };
+                match receiver.recv_timeout(timeout) {
                     Ok(request) => Some(request),
                     Err(RecvTimeoutError::Timeout) => None,
                     Err(RecvTimeoutError::Disconnected) => return,

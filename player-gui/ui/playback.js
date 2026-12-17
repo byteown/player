@@ -101,8 +101,6 @@ async function playProvider(track, command, position = 0) {
   try {
     await previous;
     if (action !== playbackAction) return;
-    await invoke("playback", { control: { type: "close" } });
-    if (action !== playbackAction) return;
     const volume = currentVolume();
     await invoke("playback", { control:{type:"volume", value:volume} });
     if (action !== playbackAction) return;
@@ -245,7 +243,7 @@ async function watchPlayback() {
   try {
     const events = new window.__TAURI__.core.Channel();
     events.onmessage = () => {
-      if (document.hidden) void refreshPlayback();
+      void refreshPlayback();
     };
     await invoke("subscribe_playback", {events});
   } catch {
