@@ -2,7 +2,7 @@ use std::{
     collections::HashMap,
     net::IpAddr,
     path::PathBuf,
-    sync::Mutex,
+    sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 
@@ -145,7 +145,7 @@ pub struct Client {
     retry: Mutex<Option<(Instant, u32)>>,
     spotify: Mutex<Option<spotify::Provider>>,
     yandex: Mutex<Option<yandex::Provider>>,
-    yandex_token: Mutex<Option<String>>,
+    yandex_token: Arc<Mutex<Option<String>>>,
     youtube: Mutex<Option<youtube::Provider>>,
     provider_cooldowns: Mutex<HashMap<player_library::Service, Instant>>,
 }
@@ -185,7 +185,7 @@ impl Client {
             retry: Mutex::new(None),
             spotify: Mutex::new(None),
             yandex: Mutex::new(None),
-            yandex_token: Mutex::new(None),
+            yandex_token: Arc::new(Mutex::new(None)),
             youtube: Mutex::new(None),
             provider_cooldowns: Mutex::new(HashMap::new()),
         })

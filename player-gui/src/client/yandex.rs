@@ -257,8 +257,19 @@ impl Client {
                 Ok(token)
             })?,
         };
-        player_services::yandex::start_with_token(token, id.to_owned(), position)
-            .map_err(provider_error)
+        let token_cache = std::sync::Arc::clone(&self.yandex_token);
+        player_services::yandex::start_with_token_and_auth_reset(
+            token,
+            id.to_owned(),
+            position,
+            Box::new(move || {
+                let mut guard = token_cache
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                *guard = None;
+            }),
+        )
+        .map_err(provider_error)
     }
 }
 

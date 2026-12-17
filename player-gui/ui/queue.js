@@ -102,7 +102,7 @@ function startEntry(entry, attempted = new Set()) {
   queuePosition = position;
   if (!attempted.size) message("library-message");
   attempted.add(entry);
-  const run = queueRun = {entry, attempted, position, sources:entry.sources.filter(t =>
+  const run = queueRun = {entry, attempted, position, lastError:"", sources:entry.sources.filter(t =>
     t.service === "local" || (embeddedProviders.has(t.service) && (!guestMode || t.service === "youtube"))
   ), pending:false};
   drawQueue();
@@ -118,8 +118,9 @@ function trySource(run) {
       message("library-message","Пропущена недоступная запись «" + run.entry.sources[0].title + "».");
       setTimeout(() => { if (queueRun === run) startEntry(next,run.attempted); }, 0);
     } else {
+      const reason = run.lastError;
       stopQueue();
-      message("library-message","Нет доступных источников. Проверь подключения и выбери другую запись.");
+      message("library-message", reason || "Нет доступных источников. Проверь подключения и выбери другую запись.");
     }
     return;
   }
@@ -128,7 +129,7 @@ function trySource(run) {
   void playProvider(source, source.service === "local" ? "local" : providerCommands[source.service],run.position);
 }
 
-function queueEvent(snapshot) {
+function queueEvent(snapshot, notice = "") {
   const run = queueRun;
   if (!run || run.pending || !snapshot) return;
   if (snapshot.state === "playing" || snapshot.state === "paused") {
@@ -137,6 +138,7 @@ function queueEvent(snapshot) {
     checkpointQueue(snapshot.state === "paused");
   }
   if (snapshot.state === "error") {
+    if (notice) run.lastError = notice;
     run.pending = true;
     queueMicrotask(() => trySource(run));
   } else if (snapshot.state === "finished") {

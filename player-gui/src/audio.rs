@@ -556,6 +556,10 @@ fn service_playback_error(error: player_services::Error) -> &'static str {
         player_services::Error::RateLimited { .. } => {
             "Сервис временно ограничил запросы. Повтори позже."
         }
+        player_services::Error::InvalidResponse => {
+            "Сервис вернул неподдерживаемый ответ для этого трека."
+        }
+        player_services::Error::Unavailable => "Не удалось загрузить трек. Проверь подключение.",
         _ => "Воспроизведение прервалось.",
     }
 }

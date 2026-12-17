@@ -36,9 +36,9 @@ function currentVolume() {
 
 function renderPlayback(snapshot, error = "") {
   localPlayback = snapshot;
-  if (flow) flowEvent(snapshot);
-  else queueEvent(snapshot);
   const notice = error || snapshot?.message || "";
+  if (flow) flowEvent(snapshot);
+  else queueEvent(snapshot, notice);
   const hasTrack = !!snapshot?.title;
   $("local-player").hidden = !library && !hasTrack && !notice;
   if ($("local-message").textContent !== notice) message("local-message", notice);
