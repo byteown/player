@@ -48,6 +48,19 @@ impl PartDecoder {
         Self::from_format(reader)
     }
 
+    /// Start decoding a bounded, seekable download before reaching EOF.
+    pub fn from_progressive(
+        reader: impl Read + Send + 'static,
+        length: Option<u64>,
+        limit: usize,
+        cancelled: Arc<std::sync::atomic::AtomicBool>,
+        extension: &str,
+    ) -> Result<Self, LibError> {
+        let source = crate::progressive::Progressive::new(reader, length, limit, cancelled)
+            .map_err(LibError::FileOpen)?;
+        Self::from_format(probe(Box::new(source), Some(extension))?)
+    }
+
     /// Decode from an already authorized sequential stream. The caller sets
     /// input limits, cancellation and read timeouts for the transport.
     pub fn from_reader(

@@ -1,5 +1,6 @@
 mod error;
 mod player;
+mod progressive;
 mod queue;
 mod track_decode;
 mod track_info;

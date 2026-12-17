@@ -143,7 +143,7 @@ fn load_track(
     access_token: &str,
     id: &str,
     position: Duration,
-    aborted: &AtomicBool,
+    aborted: &Arc<AtomicBool>,
     volume: &AtomicU32,
     paused: &AtomicBool,
 ) -> Result<(Player, Option<Duration>), Error> {
@@ -280,7 +280,7 @@ fn try_candidate(
     cdn_agent: &ureq::Agent,
     choice: &DownloadInfo,
     position: Duration,
-    aborted: &AtomicBool,
+    aborted: &Arc<AtomicBool>,
     volume: &AtomicU32,
     paused: &AtomicBool,
 ) -> Result<(Player, Option<Duration>), Error> {
@@ -308,14 +308,28 @@ fn try_candidate(
     if !valid_audio_content_type(content_type) {
         return Err(Error::InvalidResponse);
     }
-    let bytes = read_audio_bytes(response.into_body().into_reader(), aborted)?;
-    let detected_ext = if bytes.get(4..8) == Some(b"ftyp") {
+    let length = response.body().content_length();
+    if length.is_some_and(|n| n > MAX_AUDIO as u64) {
+        return Err(Error::LimitReached);
+    }
+    let mut reader = std::io::BufReader::new(response.into_body().into_reader());
+    let mut prefix = [0; 8];
+    reader
+        .read_exact(&mut prefix)
+        .map_err(|_| Error::InvalidResponse)?;
+    let detected_ext = if &prefix[4..] == b"ftyp" {
         "mp4"
     } else {
         codec_ext(&choice.codec)
     };
-    let decoder =
-        PartDecoder::from_bytes(bytes, Some(detected_ext)).map_err(|_| Error::InvalidResponse)?;
+    let stream = std::io::Cursor::new(prefix).chain(reader);
+    let decoder = if detected_ext == "mp3" {
+        PartDecoder::from_progressive(stream, length, MAX_AUDIO, aborted.clone(), detected_ext)
+    } else {
+        let bytes = read_audio_bytes(stream, aborted)?;
+        PartDecoder::from_bytes(bytes, Some(detected_ext))
+    }
+    .map_err(|_| Error::InvalidResponse)?;
     if aborted.load(Ordering::Acquire) {
         return Err(Error::Cancelled);
     }
