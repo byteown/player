@@ -26,6 +26,37 @@ use crate::{Error, LikePage};
 
 const COLLECTION_PAGE_LIMIT: i32 = 300;
 const METADATA_BATCH_SIZE: usize = 50;
+const MAX_COLLECTION_PAGES: usize = 4_000;
+const MAX_COLLECTION_ITEMS: usize = 100_000;
+
+#[derive(Clone, Copy)]
+enum CollectionMediaType {
+    VndCollectionV2,
+    Protobuf,
+}
+
+impl CollectionMediaType {
+    fn header_value(self) -> HeaderValue {
+        match self {
+            Self::VndCollectionV2 => {
+                HeaderValue::from_static("application/vnd.collection-v2.spotify.proto")
+            }
+            Self::Protobuf => HeaderValue::from_static("application/x-protobuf"),
+        }
+    }
+}
+
+#[derive(serde::Deserialize)]
+struct ContextTrackJson {
+    uri: Option<String>,
+}
+
+#[derive(serde::Deserialize)]
+struct ContextPageJson {
+    #[serde(default)]
+    tracks: Vec<ContextTrackJson>,
+    next_page_url: Option<String>,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct CollectionItem {
@@ -98,7 +129,6 @@ pub(super) fn decode_collection_item(bytes: &[u8]) -> Result<CollectionItem, Err
 pub(super) fn decode_page_response(bytes: &[u8]) -> Result<CollectionPage, Error> {
     let mut is = CodedInputStream::from_bytes(bytes);
     let mut items = Vec::new();
-    let mut has_sync_token = false;
     let mut next_page_token = String::new();
     while let Some(tag) = is
         .read_raw_tag_or_eof()
@@ -115,10 +145,7 @@ pub(super) fn decode_page_response(bytes: &[u8]) -> Result<CollectionPage, Error
                 next_page_token = is.read_string().map_err(|_| Error::InvalidResponse)?;
             }
             (3, WireType::LengthDelimited) => {
-                has_sync_token = !is
-                    .read_bytes()
-                    .map_err(|_| Error::InvalidResponse)?
-                    .is_empty();
+                let _ = is.read_bytes().map_err(|_| Error::InvalidResponse)?;
             }
             (_, wire_type) => {
                 is.skip_field(wire_type)
@@ -126,9 +153,7 @@ pub(super) fn decode_page_response(bytes: &[u8]) -> Result<CollectionPage, Error
             }
         }
     }
-    if items.iter().any(|item| item.uri.is_empty())
-        || (items.is_empty() && !has_sync_token && next_page_token.is_empty())
-    {
+    if items.iter().any(|item| item.uri.is_empty()) {
         return Err(Error::InvalidResponse);
     }
     Ok(CollectionPage {
@@ -137,27 +162,52 @@ pub(super) fn decode_page_response(bytes: &[u8]) -> Result<CollectionPage, Error
     })
 }
 
+fn push_track_uri(
+    raw_uri: &str,
+    seen: &mut HashSet<String>,
+    tracks: &mut Vec<(String, SpotifyUri)>,
+) -> Result<(), Error> {
+    if !raw_uri.starts_with("spotify:track:") {
+        return Ok(());
+    }
+    let uri = SpotifyUri::from_uri(raw_uri).map_err(|_| Error::InvalidResponse)?;
+    let SpotifyUri::Track { id } = &uri else {
+        return Err(Error::InvalidResponse);
+    };
+    let track_id = id.to_base62().map_err(|_| Error::InvalidResponse)?;
+    if !valid_id(&track_id) {
+        return Err(Error::InvalidResponse);
+    }
+    if seen.insert(track_id.clone()) {
+        if tracks.len() >= MAX_COLLECTION_ITEMS {
+            return Err(Error::LimitReached);
+        }
+        tracks.push((track_id, uri));
+    }
+    Ok(())
+}
+
+fn extract_collection_track_uris_into(
+    items: &[CollectionItem],
+    seen: &mut HashSet<String>,
+    tracks: &mut Vec<(String, SpotifyUri)>,
+) -> Result<(), Error> {
+    for item in items {
+        if item.is_removed {
+            continue;
+        }
+        push_track_uri(&item.uri, seen, tracks)?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
 fn extract_collection_track_uris(
     items: &[CollectionItem],
 ) -> Result<Vec<(String, SpotifyUri)>, Error> {
     let mut seen = HashSet::new();
     let mut tracks = Vec::new();
-    for item in items {
-        if item.is_removed || !item.uri.starts_with("spotify:track:") {
-            continue;
-        }
-        let uri = SpotifyUri::from_uri(&item.uri).map_err(|_| Error::InvalidResponse)?;
-        let SpotifyUri::Track { id } = &uri else {
-            return Err(Error::InvalidResponse);
-        };
-        let track_id = id.to_base62().map_err(|_| Error::InvalidResponse)?;
-        if !valid_id(&track_id) {
-            return Err(Error::InvalidResponse);
-        }
-        if seen.insert(track_id.clone()) {
-            tracks.push((track_id, uri));
-        }
-    }
+    extract_collection_track_uris_into(items, &mut seen, &mut tracks)?;
     Ok(tracks)
 }
 
@@ -228,15 +278,10 @@ fn pick_cover_url(images: &[Image]) -> Option<String> {
     Some(format!("https://i.scdn.co/image/{hex}"))
 }
 
-pub(super) fn fetch_likes_page(
-    client_id: &str,
-    access: &str,
-    page_token: Option<&str>,
-) -> Result<LikePage, Error> {
+pub(super) fn fetch_all_likes(client_id: &str, access: &str) -> Result<LikePage, Error> {
     ensure_crypto_provider();
     let client_id = client_id.to_owned();
     let access = access.to_owned();
-    let page_token = page_token.map(str::to_owned);
     thread::Builder::new()
         .name("spotify-likes".into())
         .spawn(move || {
@@ -246,8 +291,7 @@ pub(super) fn fetch_likes_page(
                 .map_err(|_| Error::Unavailable)?;
             runtime.block_on(async move {
                 let session = connect_session(&client_id, &access).await?;
-                let outcome =
-                    fetch_likes_page_async(&session, page_token.as_deref().unwrap_or("")).await;
+                let outcome = fetch_all_likes_async(&session).await;
                 session.shutdown();
                 outcome
             })
@@ -257,17 +301,23 @@ pub(super) fn fetch_likes_page(
         .map_err(|_| Error::Unavailable)?
 }
 
-fn collection_headers() -> HeaderMap {
-    let media = HeaderValue::from_static("application/vnd.collection-v2.spotify.proto");
+fn collection_headers_for(media: CollectionMediaType) -> HeaderMap {
+    let value = media.header_value();
     let mut headers = HeaderMap::new();
-    headers.insert(CONTENT_TYPE, media.clone());
-    headers.insert(ACCEPT, media);
+    headers.insert(CONTENT_TYPE, value.clone());
+    headers.insert(ACCEPT, value);
     headers
+}
+
+#[cfg(test)]
+fn collection_headers() -> HeaderMap {
+    collection_headers_for(CollectionMediaType::VndCollectionV2)
 }
 
 async fn collection_page(
     session: &librespot_core::Session,
     page_token: &str,
+    media: CollectionMediaType,
 ) -> Result<CollectionPage, Error> {
     let body = encode_page_request(
         &session.username(),
@@ -280,7 +330,7 @@ async fn collection_page(
         session.spclient().request(
             &Method::POST,
             "/collection/v2/paging",
-            Some(collection_headers()),
+            Some(collection_headers_for(media)),
             Some(&body),
         ),
     )
@@ -291,29 +341,146 @@ async fn collection_page(
     decode_page_response(&raw)
 }
 
-async fn fetch_likes_page_async(
+async fn fetch_collection_uris_via_paging(
     session: &librespot_core::Session,
-    page_token: &str,
-) -> Result<LikePage, Error> {
-    // The collection also contains episodes and tombstones. A page of those
-    // alone is not the end of the music library. Follow only fresh cursors.
-    let mut token = page_token.to_owned();
-    let mut seen = HashSet::new();
-    let (ordered, next_token) = loop {
-        if token.len() > 4093 || !seen.insert(token.clone()) {
+) -> Result<Vec<(String, SpotifyUri)>, Error> {
+    let mut media = CollectionMediaType::VndCollectionV2;
+    let mut token = String::new();
+    let mut seen_tokens = HashSet::new();
+    let mut seen_ids = HashSet::new();
+    let mut ordered = Vec::new();
+
+    for _ in 0..MAX_COLLECTION_PAGES {
+        if token.len() > 4093 || !seen_tokens.insert(token.clone()) {
             return Err(Error::InvalidResponse);
         }
-        let page = collection_page(session, &token).await?;
-        let ordered = extract_collection_track_uris(&page.items)?;
-        if !ordered.is_empty() || page.next_page_token.is_empty() {
-            break (ordered, page.next_page_token);
-        }
-        if page.items.is_empty() || seen.len() >= 16 {
-            return Err(Error::InvalidResponse);
+        let page = match collection_page(session, &token, media).await {
+            Ok(page) => page,
+            Err(Error::Unavailable | Error::InvalidResponse)
+                if token.is_empty() && matches!(media, CollectionMediaType::VndCollectionV2) =>
+            {
+                media = CollectionMediaType::Protobuf;
+                collection_page(session, &token, media).await?
+            }
+            Err(err) => return Err(err),
+        };
+        extract_collection_track_uris_into(&page.items, &mut seen_ids, &mut ordered)?;
+        if page.next_page_token.is_empty() {
+            return Ok(ordered);
         }
         token = page.next_page_token;
+    }
+    Err(Error::LimitReached)
+}
+
+fn normalize_next_page_endpoint(raw: &str) -> String {
+    let trimmed = raw.trim_start_matches("hm:/").trim_start_matches('/');
+    format!("/{trimmed}")
+}
+
+fn parse_context_page_json(
+    bytes: &[u8],
+    seen_ids: &mut HashSet<String>,
+    ordered: &mut Vec<(String, SpotifyUri)>,
+) -> Result<Option<String>, Error> {
+    let page: ContextPageJson =
+        serde_json::from_slice(bytes).map_err(|_| Error::InvalidResponse)?;
+    for track in &page.tracks {
+        if let Some(uri) = track.uri.as_deref() {
+            push_track_uri(uri, seen_ids, ordered)?;
+        }
+    }
+    Ok(page.next_page_url.filter(|url| !url.is_empty()))
+}
+
+async fn fetch_context_next_page(
+    session: &librespot_core::Session,
+    url: &str,
+    seen_urls: &mut HashSet<String>,
+    page_count: &mut usize,
+    seen_ids: &mut HashSet<String>,
+    ordered: &mut Vec<(String, SpotifyUri)>,
+) -> Result<Option<String>, Error> {
+    let endpoint = normalize_next_page_endpoint(url);
+    if *page_count >= MAX_COLLECTION_PAGES {
+        return Err(Error::LimitReached);
+    }
+    if endpoint.len() > 4096 || !seen_urls.insert(endpoint.clone()) {
+        return Err(Error::InvalidResponse);
+    }
+    *page_count += 1;
+    let bytes = tokio::time::timeout(
+        Duration::from_secs(20),
+        session.spclient().get_next_page(&endpoint),
+    )
+    .await
+    .map_err(|_| Error::Unavailable)?
+    .map_err(|err| map_session_error(&err))?;
+    parse_context_page_json(&bytes, seen_ids, ordered)
+}
+
+async fn fetch_collection_uris_via_context(
+    session: &librespot_core::Session,
+) -> Result<Vec<(String, SpotifyUri)>, Error> {
+    let context_uri = format!("spotify:user:{}:collection", session.username());
+    let context = tokio::time::timeout(
+        Duration::from_secs(20),
+        session.spclient().get_context(&context_uri),
+    )
+    .await
+    .map_err(|_| Error::Unavailable)?
+    .map_err(|err| map_session_error(&err))?;
+
+    let mut seen_urls = HashSet::new();
+    let mut page_count = 0_usize;
+    let mut seen_ids = HashSet::new();
+    let mut ordered = Vec::new();
+
+    for page in &context.pages {
+        let mut next_url = if !page.tracks.is_empty() {
+            for track in &page.tracks {
+                if track.has_uri() {
+                    push_track_uri(track.uri(), &mut seen_ids, &mut ordered)?;
+                }
+            }
+            page.has_next_page_url()
+                .then(|| page.next_page_url().to_owned())
+                .filter(|url| !url.is_empty())
+        } else if page.has_page_url() && !page.page_url().is_empty() {
+            Some(page.page_url().to_owned())
+        } else {
+            None
+        };
+
+        while let Some(url) = next_url {
+            next_url = fetch_context_next_page(
+                session,
+                &url,
+                &mut seen_urls,
+                &mut page_count,
+                &mut seen_ids,
+                &mut ordered,
+            )
+            .await?;
+        }
+    }
+
+    Ok(ordered)
+}
+
+async fn fetch_all_likes_async(session: &librespot_core::Session) -> Result<LikePage, Error> {
+    let ordered = match fetch_collection_uris_via_paging(session).await {
+        Ok(uris) => uris,
+        Err(Error::RateLimited { retry_after }) => return Err(Error::RateLimited { retry_after }),
+        Err(err) => {
+            eprintln!("spotify spclient collection/v2 failed: {err:?}; trying context-resolve");
+            fetch_collection_uris_via_context(session).await?
+        }
     };
-    let mut resolved = HashMap::with_capacity(ordered.len());
+
+    let total_uris = ordered.len();
+    let mut resolved = HashMap::with_capacity(total_uris);
+    let mut skipped = 0_usize;
 
     for chunk in ordered.chunks(METADATA_BATCH_SIZE) {
         let mut entity_request = Vec::with_capacity(chunk.len());
@@ -341,19 +508,40 @@ async fn fetch_likes_page_async(
         .map_err(|err| map_session_error(&err))?;
 
         for array in response.extended_metadata {
+            if let Some(header) = array.header.as_ref() {
+                if header.provider_error_status == 429 {
+                    return Err(Error::RateLimited { retry_after: None });
+                }
+                if header.provider_error_status >= 500 {
+                    return Err(Error::Unavailable);
+                }
+            }
             for item in array.extension_data {
+                if let Some(header) = item.header.as_ref() {
+                    if header.status_code == 429 {
+                        return Err(Error::RateLimited { retry_after: None });
+                    }
+                    if header.status_code >= 500 {
+                        return Err(Error::Unavailable);
+                    }
+                }
                 let Some(any) = item.extension_data.as_ref() else {
+                    skipped += 1;
                     continue;
                 };
                 if any.value.is_empty() {
+                    skipped += 1;
                     continue;
                 }
                 let Ok(proto) = ProtoTrack::parse_from_bytes(&any.value) else {
+                    skipped += 1;
                     continue;
                 };
-                if let Some(mut track) = proto_track_to_library(&proto)
-                    && let SourceId::Remote { track_id, .. } = &mut track.source
-                {
+                let Some(mut track) = proto_track_to_library(&proto) else {
+                    skipped += 1;
+                    continue;
+                };
+                if let SourceId::Remote { track_id, .. } = &mut track.source {
                     // A region-specific playable replacement may have a different GID.
                     // Preserve the saved URI for identity, deduplication and future sync.
                     if let Some(original) = item.entity_uri.strip_prefix("spotify:track:")
@@ -367,24 +555,34 @@ async fn fetch_likes_page_async(
         }
     }
 
-    let tracks = complete_tracks(ordered, resolved)?;
-    let next = (!next_token.is_empty()).then(|| format!("sp:{next_token}"));
+    let tracks = assemble_tracks(ordered, resolved)?;
+    if skipped > 0 {
+        eprintln!(
+            "spotify spclient import: resolved {}/{total_uris} tracks (skipped {skipped} unavailable)",
+            tracks.len()
+        );
+    }
 
     Ok(LikePage {
         tracks,
-        next,
+        next: None,
         total: None,
     })
 }
 
-fn complete_tracks(
+fn assemble_tracks(
     ordered: Vec<(String, SpotifyUri)>,
     mut resolved: HashMap<String, Track>,
 ) -> Result<Vec<Track>, Error> {
-    ordered
+    let total = ordered.len();
+    let tracks: Vec<Track> = ordered
         .into_iter()
-        .map(|(id, _)| resolved.remove(&id).ok_or(Error::InvalidResponse))
-        .collect()
+        .filter_map(|(id, _)| resolved.remove(&id))
+        .collect();
+    if total > 0 && tracks.is_empty() {
+        return Err(Error::InvalidResponse);
+    }
+    Ok(tracks)
 }
 
 pub(super) fn fetch_track(client_id: &str, access: &str, track_id: &str) -> Result<Track, Error> {
@@ -535,13 +733,64 @@ mod tests {
 
     #[test]
     fn missing_metadata_or_unrecognized_page_cannot_clear_likes() {
-        assert_eq!(decode_page_response(&[]), Err(Error::InvalidResponse));
+        let empty = decode_page_response(&[]).unwrap();
+        assert!(empty.items.is_empty());
+        assert!(empty.next_page_token.is_empty());
         assert_eq!(decode_page_response(&[26, 1, b's']).unwrap().items.len(), 0);
-        let id = "4uLU6hMCjMI75M1A2tKUQC";
-        let uri = SpotifyUri::from_uri(&format!("spotify:track:{id}")).unwrap();
+        // An item with an empty URI is always malformed.
+        assert_eq!(decode_page_response(&[10, 0]), Err(Error::InvalidResponse));
+
+        let id1 = "4uLU6hMCjMI75M1A2tKUQC";
+        let id2 = "1234567890123456789012";
+        let uri1 = SpotifyUri::from_uri(&format!("spotify:track:{id1}")).unwrap();
+        let uri2 = SpotifyUri::from_uri(&format!("spotify:track:{id2}")).unwrap();
         assert_eq!(
-            complete_tracks(vec![(id.into(), uri)], HashMap::new()),
+            assemble_tracks(vec![(id1.into(), uri1.clone())], HashMap::new()),
             Err(Error::InvalidResponse)
+        );
+        let mut resolved = HashMap::new();
+        resolved.insert(
+            id2.to_owned(),
+            Track {
+                source: SourceId::Remote {
+                    service: Service::Spotify,
+                    track_id: id2.into(),
+                },
+                metadata: Metadata {
+                    title: "Available".into(),
+                    ..Metadata::default()
+                },
+            },
+        );
+        let kept = assemble_tracks(vec![(id1.into(), uri1), (id2.into(), uri2)], resolved).unwrap();
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].metadata.title, "Available");
+    }
+
+    #[test]
+    fn context_page_json_extracts_and_deduplicates_tracks() {
+        let json = br#"{
+            "tracks": [
+                {"uri": "spotify:track:4uLU6hMCjMI75M1A2tKUQC"},
+                {"uri": "spotify:episode:1234567890123456789012"},
+                {"uri": "spotify:track:4uLU6hMCjMI75M1A2tKUQC"},
+                {"uri": "spotify:local:a:b:c:10"}
+            ],
+            "next_page_url": "hm://collection-view/v1/next"
+        }"#;
+        let mut seen = HashSet::new();
+        let mut ordered = Vec::new();
+        let next = parse_context_page_json(json, &mut seen, &mut ordered).unwrap();
+        assert_eq!(ordered.len(), 1);
+        assert_eq!(ordered[0].0, "4uLU6hMCjMI75M1A2tKUQC");
+        assert_eq!(next.as_deref(), Some("hm://collection-view/v1/next"));
+        assert_eq!(
+            normalize_next_page_endpoint("hm://collection-view/v1/next"),
+            "/collection-view/v1/next"
+        );
+        assert_eq!(
+            normalize_next_page_endpoint("hm:/collection-view/v1/next"),
+            "/collection-view/v1/next"
         );
     }
 

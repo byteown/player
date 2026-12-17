@@ -182,16 +182,20 @@ impl Spotify {
     }
 
     #[cfg(feature = "spotify-playback")]
-    fn likes_page_spclient(&mut self, page_token: Option<&str>) -> Result<LikePage, Error> {
+    fn likes_spclient(&mut self) -> Result<LikePage, Error> {
         let access = self.access_token()?;
-        match spclient_catalog::fetch_likes_page(&self.client_id, &access, page_token) {
+        let result = match spclient_catalog::fetch_all_likes(&self.client_id, &access) {
             Err(Error::AuthorizationRequired) => {
                 self.refresh()?;
                 let access = self.access_token()?;
-                spclient_catalog::fetch_likes_page(&self.client_id, &access, page_token)
+                spclient_catalog::fetch_all_likes(&self.client_id, &access)
             }
             other => other,
+        };
+        if let Err(err) = &result {
+            eprintln!("spotify spclient likes import failed: {err:?}");
         }
+        result
     }
 
     #[cfg(feature = "spotify-playback")]
@@ -230,7 +234,11 @@ impl Catalog for Spotify {
         (self.client_id == DEFAULT_CLIENT_ID
             && matches!(
                 error,
-                Error::Unavailable | Error::InvalidResponse | Error::TrackUnavailable
+                Error::Unavailable
+                    | Error::InvalidResponse
+                    | Error::TrackUnavailable
+                    | Error::AuthorizationRequired
+                    | Error::RateLimited { .. }
             ))
         .then_some("web:start")
     }
@@ -238,40 +246,55 @@ impl Catalog for Spotify {
     fn likes_page(&mut self, cursor: Option<&str>) -> Result<LikePage, Error> {
         #[cfg(feature = "spotify-playback")]
         {
-            if let Some(page_token) = cursor.and_then(|c| c.strip_prefix("sp:")) {
-                return self.likes_page_spclient(Some(page_token));
-            }
             if cursor.is_none() && self.client_id == DEFAULT_CLIENT_ID {
-                return self.likes_page_spclient(None);
+                return self.likes_spclient();
             }
         }
-        let (offset, previous_total) = match cursor {
-            #[cfg(feature = "spotify-playback")]
-            Some("web:start") => (0, None),
-            Some(cursor) => {
-                let (offset, total) = cursor.split_once(':').ok_or(Error::InvalidResponse)?;
-                (
-                    offset
-                        .parse::<usize>()
-                        .map_err(|_| Error::InvalidResponse)?,
-                    Some(total.parse::<usize>().map_err(|_| Error::InvalidResponse)?),
-                )
+        let mut current = cursor.map(str::to_owned);
+        for step in 0..16 {
+            let (offset, previous_total) = match current.as_deref() {
+                #[cfg(feature = "spotify-playback")]
+                Some("web:start") => (0, None),
+                Some(cursor) => {
+                    let (offset, total) = cursor.split_once(':').ok_or(Error::InvalidResponse)?;
+                    (
+                        offset
+                            .parse::<usize>()
+                            .map_err(|_| Error::InvalidResponse)?,
+                        Some(total.parse::<usize>().map_err(|_| Error::InvalidResponse)?),
+                    )
+                }
+                None => (0, None),
+            };
+            let page: Result<SavedPage, Error> = self.get(
+                "me/tracks",
+                &[
+                    ("offset", &offset.to_string()),
+                    ("limit", &PAGE_LIMIT.to_string()),
+                ],
+            );
+            match page {
+                Ok(page) => {
+                    let likes = page.into_likes(offset, previous_total)?;
+                    if !likes.tracks.is_empty() || likes.next.is_none() {
+                        return Ok(likes);
+                    }
+                    if step == 15 {
+                        return Err(Error::InvalidResponse);
+                    }
+                    current = likes.next;
+                }
+                #[cfg(feature = "spotify-playback")]
+                Err(Error::RateLimited { .. }) if cursor.is_none() => {
+                    return self.likes_spclient();
+                }
+                Err(error) => {
+                    eprintln!("spotify Web API likes import failed: {error:?}");
+                    return Err(error);
+                }
             }
-            None => (0, None),
-        };
-        let page: Result<SavedPage, Error> = self.get(
-            "me/tracks",
-            &[
-                ("offset", &offset.to_string()),
-                ("limit", &PAGE_LIMIT.to_string()),
-            ],
-        );
-        match page {
-            Ok(page) => page.into_likes(offset, previous_total),
-            #[cfg(feature = "spotify-playback")]
-            Err(Error::RateLimited { .. }) if cursor.is_none() => self.likes_page_spclient(None),
-            Err(error) => Err(error),
         }
+        Err(Error::InvalidResponse)
     }
 
     fn track(&mut self, source: &SourceId) -> Result<Track, Error> {
