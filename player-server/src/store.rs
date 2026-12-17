@@ -1,7 +1,8 @@
+#[cfg(unix)]
+use std::io::ErrorKind;
 use std::{
     ffi::OsString,
     fs,
-    io::ErrorKind,
     path::{Path, PathBuf},
     time::Duration,
 };
