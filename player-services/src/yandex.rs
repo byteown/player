@@ -15,7 +15,7 @@ use crate::{Accounts, Authorization, Catalog, CatalogCapabilities, Error, LikePa
 #[cfg(feature = "yandex-playback")]
 mod playback;
 #[cfg(feature = "yandex-playback")]
-pub use playback::start_with_token;
+pub use playback::{start_with_token, start_with_token_and_auth_reset};
 #[cfg(test)]
 mod tests;
 

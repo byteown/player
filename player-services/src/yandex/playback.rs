@@ -76,6 +76,24 @@ pub fn start_with_token(
     track_id: String,
     position: Duration,
 ) -> Result<Box<dyn PlaybackSession>, Error> {
+    start_session(access_token, track_id, position, None)
+}
+
+pub fn start_with_token_and_auth_reset(
+    access_token: String,
+    track_id: String,
+    position: Duration,
+    on_auth_error: Box<dyn FnOnce() + Send>,
+) -> Result<Box<dyn PlaybackSession>, Error> {
+    start_session(access_token, track_id, position, Some(on_auth_error))
+}
+
+fn start_session(
+    access_token: String,
+    track_id: String,
+    position: Duration,
+    on_auth_error: Option<Box<dyn FnOnce() + Send>>,
+) -> Result<Box<dyn PlaybackSession>, Error> {
     let id = Id::String(track_id).into_id()?;
     let aborted = Arc::new(AtomicBool::new(false));
     let volume = Arc::new(AtomicU32::new(1.0_f32.to_bits()));
@@ -96,6 +114,11 @@ pub fn start_with_token(
                 &loader_volume,
                 &loader_paused,
             );
+            if matches!(result, Err(Error::AuthorizationRequired))
+                && let Some(reset) = on_auth_error
+            {
+                reset();
+            }
             if !loader_aborted.load(Ordering::Acquire) {
                 let _ = sender.send(result);
             }
@@ -136,9 +159,21 @@ fn load_track(
         .build()
         .into();
 
-    let choices = fetch_download_info(&api_agent, access_token, id, aborted)?;
+    let choices = match fetch_download_info(&api_agent, access_token, id, aborted) {
+        Ok(choices) => choices,
+        Err(error) => {
+            if !matches!(error, Error::Cancelled) {
+                eprintln!("yandex playback failed for track {id}: download-info: {error:?}");
+            }
+            return Err(error);
+        }
+    };
     let candidates = ordered_candidates(&choices);
     if candidates.is_empty() {
+        eprintln!(
+            "yandex playback failed for track {id}: no supported candidates (total={})",
+            choices.len()
+        );
         return Err(Error::TrackUnavailable);
     }
 
@@ -161,9 +196,16 @@ fn load_track(
         ) {
             Ok(ready) => return Ok(ready),
             Err(Error::Cancelled) => return Err(Error::Cancelled),
-            Err(error) => last_error = error,
+            Err(error) => {
+                eprintln!(
+                    "yandex playback candidate failed for track {id} (codec={}): {error:?}",
+                    choice.codec
+                );
+                last_error = error;
+            }
         }
     }
+    eprintln!("yandex playback failed for track {id}: exhausted: {last_error:?}");
     Err(last_error)
 }
 
@@ -217,7 +259,7 @@ fn ordered_candidates(choices: &[DownloadInfo]) -> Vec<&DownloadInfo> {
 
 fn is_supported_codec(codec: &str) -> bool {
     let lower = codec.to_ascii_lowercase();
-    lower == "mp3" || lower == "mp4" || lower.contains("aac")
+    lower == "mp3" || lower.contains("mp4") || lower.contains("aac") || lower.contains("flac")
 }
 
 fn codec_ext(codec: &str) -> &'static str {
@@ -226,6 +268,8 @@ fn codec_ext(codec: &str) -> &'static str {
         "mp3"
     } else if lower.contains("mp4") {
         "mp4"
+    } else if lower.contains("flac") {
+        "flac"
     } else {
         "aac"
     }
@@ -411,8 +455,13 @@ fn direct_link(xml: &str, codec: &str) -> Result<Url, Error> {
     digest.update(b"XGRlBW9FXlekgbPrRHuSiA");
     digest.update(path.as_bytes());
     digest.update(s.as_bytes());
-    let endpoint = if codec.to_ascii_lowercase().contains("aac") {
+    let lower = codec.to_ascii_lowercase();
+    let endpoint = if lower.contains("aac") {
         "get-aac"
+    } else if lower.contains("flac") {
+        "get-flac"
+    } else if lower.contains("mp4") {
+        "get-mp4"
     } else {
         "get-mp3"
     };
@@ -593,6 +642,9 @@ mod tests {
         let aac_url = direct_link(xml, "aac-mp4").unwrap();
         assert!(aac_url.path().starts_with("/get-aac/"));
 
+        let flac_url = direct_link(xml, "flac").unwrap();
+        assert!(flac_url.path().starts_with("/get-flac/"));
+
         for good in [
             "https://s123.storage.yandex.net/track.mp3",
             "https://s1.storage.mds.yandex.net/track.mp3",
@@ -652,6 +704,13 @@ mod tests {
                 direct: false,
             },
             DownloadInfo {
+                codec: "flac-mp4".into(),
+                bitrate_in_kbps: 1411,
+                download_info_url: "https://music.yandex.net/flac".into(),
+                preview: false,
+                direct: true,
+            },
+            DownloadInfo {
                 codec: "aac-mp4".into(),
                 bitrate_in_kbps: 256,
                 download_info_url: "https://music.yandex.net/aac".into(),
@@ -683,6 +742,7 @@ mod tests {
             [
                 "https://music.yandex.net/mp3-320",
                 "https://music.yandex.net/mp3-192",
+                "https://music.yandex.net/flac",
                 "https://music.yandex.net/aac",
             ]
         );
