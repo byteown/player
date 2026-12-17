@@ -6,8 +6,8 @@ import {performance} from "node:perf_hooks";
 
 const code=readFileSync(new URL("../player-gui/ui/recordings.js",import.meta.url),"utf8");
 const {libraryRows,visibleRows}=runInNewContext(code+"\n;({libraryRows,visibleRows})",{
-  embeddedProviders:new Set(["youtube"]),
-  providers:{spotify:"Spotify",youtube:"YouTube",yandex_music:"Яндекс Музыка"},
+  embeddedProviders:new Set(["yandex_music"]),
+  providers:{spotify:"Spotify",yandex_music:"Яндекс Музыка"},
   trackCompare:new Intl.Collator("ru",{numeric:true,sensitivity:"base"})
 });
 function entry(service,id,own=false){
@@ -17,20 +17,20 @@ function entry(service,id,own=false){
 }
 
 test("filters and chooses the liked source without losing alternate sources",()=>{
- const a=entry("spotify",1,true), b=entry("youtube",1);
+ const a=entry("spotify",1,true), b=entry("yandex_music",1);
  const view={recordings:[{sources:[a,b]}],hidden:[]};
  const rows=libraryRows(view);
- assert.equal(visibleRows(rows,"all","альбом","title")[0].track.service,"youtube");
+ assert.equal(visibleRows(rows,"all","альбом","title")[0].track.service,"yandex_music");
  assert.equal(visibleRows(rows,"own","","newest")[0].track.service,"spotify");
  assert.equal(visibleRows(rows,"spotify","","artist")[0].sources.length,2);
- assert.equal(visibleRows(rows,"yandex_music","","duration").length,0);
+ assert.equal(visibleRows(rows,"yandex_music","","duration").length,1);
  view.hidden=[a.track.source];
  assert.equal(visibleRows(libraryRows(view),"all","","title").length,0);
  assert.equal(visibleRows(libraryRows(view),"hidden","","title").length,1);
 });
 
 test("supports guest rows without metadata",()=>{
- const rows=libraryRows({tracks:[{title:"Local",artist:"",service:"youtube",track_id:"x"}]});
+ const rows=libraryRows({tracks:[{title:"Local",artist:"",service:"yandex_music",track_id:"x"}]});
  assert.equal(visibleRows(rows,"all","loc","album")[0].track.own,true);
 });
 
@@ -75,4 +75,13 @@ test("cover falls back to another source, then artwork, and resets on reuse",()=
  assert.equal(image.src,b.track.metadata.cover_url);
  bind(image,null,false);
  assert.equal(image.src,"artwork.svg");
+});
+
+test("retired sources are absent from old snapshots without hiding a playable match",()=>{
+ const old=entry("youtube",42), song=entry("spotify",7);
+ const rows=libraryRows({recordings:[{sources:[old]},{sources:[old,song]}],hidden:[old.track.source]});
+ assert.equal(rows.length,1);
+ assert.equal(rows[0].track.service,"spotify");
+ assert.equal(rows[0].hidden,false);
+ assert.equal(libraryRows({tracks:[{service:"youtube",track_id:"legacy"}]}).length,0);
 });

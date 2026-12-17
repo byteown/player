@@ -26,7 +26,7 @@ if(!process.argv.includes("--private-bus")) {
     PLAYER_GUI_ACCOUNT_DB:path.join(dir,"account.sqlite3"),
     PLAYER_GUI_SESSION_NAMESPACE:path.basename(dir)};
   for(const key of Object.keys(env)) {
-    if(/^PLAYER_(SPOTIFY|YOUTUBE|YANDEX)_/.test(key)) delete env[key];
+    if(/^PLAYER_(SPOTIFY|YANDEX)_/.test(key)) delete env[key];
   }
   try {
     if(nullOutput) {
@@ -192,7 +192,7 @@ async function checkAccount() {
   await stopServer();
   await evaluate(`
     $("show-add").click();
-    addForm.elements.link.value="https://youtu.be/00000000001";
+    addForm.elements.link.value="https://music.yandex.ru/track/1";
     addForm.elements.title.value="Offline";
     addForm.requestSubmit();`);
   await waitFor("pending like",()=>evaluate("return !busy && library.pending===1 && library.tracks.length===1"));

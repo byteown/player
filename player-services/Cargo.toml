@@ -6,7 +6,6 @@ license.workspace = true
 
 [features]
 spotify = ["dep:base64", "dep:getrandom", "dep:serde", "dep:serde_json", "dep:sha2", "dep:subtle", "dep:ureq"]
-youtube = ["dep:base64", "dep:futures-util", "dep:getrandom", "dep:serde", "dep:serde_json", "dep:sha2", "dep:subtle", "dep:tokio", "dep:ureq", "dep:ytmapi-rs"]
 spotify-playback = ["spotify", "dep:cpal", "dep:http", "dep:librespot-core", "dep:librespot-playback", "dep:librespot-protocol", "dep:protobuf", "dep:rtrb", "dep:rustls", "dep:tokio"]
 yandex = ["dep:getrandom", "dep:serde", "dep:serde_json", "dep:ureq"]
 yandex-playback = ["yandex", "dep:md5", "dep:player-core", "dep:quick-xml"]
@@ -14,7 +13,6 @@ yandex-playback = ["yandex", "dep:md5", "dep:player-core", "dep:quick-xml"]
 [dependencies]
 base64 = { version = "0.23.1", optional = true }
 cpal = { version = "0.18.2", optional = true }
-futures-util = { version = "0.3.32", optional = true }
 getrandom = { version = "0.4.4", optional = true }
 http = { version = "1", optional = true }
 librespot-core = { version = "=0.8.0", default-features = false, features = ["rustls-tls-webpki-roots"], optional = true }
@@ -35,7 +33,6 @@ thiserror = "2.0.21"
 tokio = { version = "1.54.2", features = ["rt-multi-thread", "time"], optional = true }
 ureq = { version = "3.6.0", features = ["json"], optional = true }
 url = "2.5.9"
-ytmapi-rs = { version = "0.4.0", default-features = false, features = ["rustls", "simplified-queries"], optional = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 cpal = { version = "0.18.2", features = ["pulseaudio"], optional = true }

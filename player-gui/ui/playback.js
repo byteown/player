@@ -97,7 +97,6 @@ async function playProvider(track, command, position = 0) {
   let release;
   const previous = lastSwitch;
   lastSwitch = new Promise(resolve => { release = resolve; });
-  youtube.close();
   renderPlayback(null, "Подключаем источник…");
   try {
     await previous;
@@ -105,10 +104,6 @@ async function playProvider(track, command, position = 0) {
     await invoke("playback", { control: { type: "close" } });
     if (action !== playbackAction) return;
     const volume = currentVolume();
-    if (command === "youtube") {
-      if (action === playbackAction && library) youtube.open(track, volume, position);
-      return;
-    }
     await invoke("playback", { control:{type:"volume", value:volume} });
     if (action !== playbackAction) return;
     const snapshot = await invoke("play_" + command, {
@@ -148,7 +143,6 @@ async function controlPlayback(type, value = {}) {
     }
     if (typeof scheduleQueueSave === "function") scheduleQueueSave();
     if (typeof updatePanel === "function") updatePanel();
-    if (youtube.active) youtube.send("volume", { value: clamped });
     void invoke("playback", { control: { type: "volume", value: clamped } }).catch(() => {});
     return;
   }
@@ -160,12 +154,6 @@ async function controlPlayback(type, value = {}) {
     }
     playbackAction++;
     scheduleQueueSave();
-  }
-  if (youtube.active) {
-    if (type !== "close") return youtube.send(type, value);
-    youtube.close();
-    renderPlayback(null);
-    return;
   }
   const action = ++playbackAction;
   playbackRequests++;
@@ -182,7 +170,6 @@ async function controlPlayback(type, value = {}) {
 }
 
 async function refreshPlayback() {
-  if (youtube.active) return youtube.send("status");
   if (pollingPlayback || choosingAudio || playbackRequests) return;
   pollingPlayback = true;
   const action = playbackAction;
@@ -258,7 +245,7 @@ async function watchPlayback() {
   try {
     const events = new window.__TAURI__.core.Channel();
     events.onmessage = () => {
-      if (document.hidden && !youtube.active) void refreshPlayback();
+      if (document.hidden) void refreshPlayback();
     };
     await invoke("subscribe_playback", {events});
   } catch {

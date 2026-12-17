@@ -53,18 +53,7 @@ pub fn validate_credentials(
             }
             Ok((id.to_owned(), secret.map(str::to_owned)))
         }
-        Service::YouTube => {
-            let valid_id = id
-                .strip_suffix(".apps.googleusercontent.com")
-                .is_some_and(valid_google_prefix);
-            let Some(value) = secret.filter(|s| valid_secret(s)) else {
-                return Err(ClientError::YoutubeConfiguration);
-            };
-            if !valid_id {
-                return Err(ClientError::YoutubeConfiguration);
-            }
-            Ok((id.to_owned(), Some(value.to_owned())))
-        }
+        Service::YouTube => Err(ClientError::InvalidTrack),
     }
 }
 
@@ -114,10 +103,7 @@ fn is_env_locked_with(service: Service, get_env: impl Fn(&str) -> Option<String>
     match service {
         Service::Spotify => get_env("PLAYER_SPOTIFY_CLIENT_ID").is_some(),
         Service::YandexMusic => get_env("PLAYER_YANDEX_CLIENT_ID").is_some(),
-        Service::YouTube => {
-            get_env("PLAYER_YOUTUBE_CLIENT_ID").is_some()
-                || get_env("PLAYER_YOUTUBE_CLIENT_SECRET").is_some()
-        }
+        Service::YouTube => false,
     }
 }
 
@@ -138,15 +124,7 @@ fn env_credentials_with(
             Some(id) => (id, get_env("PLAYER_YANDEX_CLIENT_SECRET")),
             None => return Ok(None),
         },
-        Service::YouTube => {
-            let id = get_env("PLAYER_YOUTUBE_CLIENT_ID");
-            let secret = get_env("PLAYER_YOUTUBE_CLIENT_SECRET");
-            match (id, secret) {
-                (None, None) => return Ok(None),
-                (Some(id), Some(secret)) => (id, Some(secret)),
-                _ => return Err(ClientError::YoutubeConfiguration),
-            }
-        }
+        Service::YouTube => return Err(ClientError::InvalidTrack),
     };
     let (client_id, client_secret) = validate_credentials(service, &raw_id, raw_secret.as_deref())?;
     Ok(Some(AppCredentials {
@@ -218,13 +196,6 @@ fn valid_secret(secret: &str) -> bool {
     (1..=512).contains(&secret.len()) && secret.bytes().all(|b| b.is_ascii_graphic())
 }
 
-fn valid_google_prefix(prefix: &str) -> bool {
-    (1..=128).contains(&prefix.len())
-        && prefix
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
-}
-
 #[cfg(test)]
 mod tests {
     use std::sync::Mutex;
@@ -275,37 +246,32 @@ mod tests {
             validate_credentials(Service::YandexMusic, hex32, Some("bad secret")),
             Err(ClientError::YandexConfiguration)
         ));
-
-        let google_id = "12345-abc.apps.googleusercontent.com";
-        assert_eq!(
-            validate_credentials(Service::YouTube, google_id, Some("sec")).unwrap(),
-            (google_id.to_owned(), Some("sec".to_owned()))
-        );
-        assert!(matches!(
-            validate_credentials(Service::YouTube, google_id, None),
-            Err(ClientError::YoutubeConfiguration)
-        ));
-        assert!(matches!(
-            validate_credentials(Service::YouTube, "bad.example.com", Some("sec")),
-            Err(ClientError::YoutubeConfiguration)
-        ));
     }
 
     #[test]
     fn stores_loads_clears_and_respects_env_precedence() {
         let store = MemoryStore::default();
-        let google_id = "12345-abc.apps.googleusercontent.com";
-        assert!(load_from_store(Service::YouTube, &store).unwrap().is_none());
+        let yandex_id = "abcdef0123456789abcdef0123456789";
+        assert!(
+            load_from_store(Service::YandexMusic, &store)
+                .unwrap()
+                .is_none()
+        );
 
-        let saved = save_to_store(Service::YouTube, &store, google_id, Some("top-secret")).unwrap();
+        let saved =
+            save_to_store(Service::YandexMusic, &store, yandex_id, Some("top-secret")).unwrap();
         assert!(!saved.env_locked);
         assert_eq!(
-            load_from_store(Service::YouTube, &store).unwrap(),
+            load_from_store(Service::YandexMusic, &store).unwrap(),
             Some(saved)
         );
 
         clear_in_store(&store).unwrap();
-        assert!(load_from_store(Service::YouTube, &store).unwrap().is_none());
+        assert!(
+            load_from_store(Service::YandexMusic, &store)
+                .unwrap()
+                .is_none()
+        );
 
         let env_only = env_credentials_with(Service::Spotify, |key| {
             (key == "PLAYER_SPOTIFY_CLIENT_ID")
@@ -314,8 +280,8 @@ mod tests {
         .unwrap()
         .unwrap();
         assert!(env_only.env_locked);
-        assert!(is_env_locked_with(Service::YouTube, |key| {
-            (key == "PLAYER_YOUTUBE_CLIENT_ID").then(|| google_id.to_owned())
+        assert!(is_env_locked_with(Service::YandexMusic, |key| {
+            (key == "PLAYER_YANDEX_CLIENT_ID").then(|| yandex_id.to_owned())
         }));
     }
 }

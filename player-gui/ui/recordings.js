@@ -26,10 +26,12 @@ function searchable(sources, hidden) {
 }
 function libraryRows(view) {
   if (!view.recordings?.length) {
-    return view.tracks.map(track => searchable([{...track, own:true}], false));
+    return view.tracks.filter(t => Object.hasOwn(providers,t.service)).map(track => searchable([{...track, own:true}], false));
   }
   const hidden = new Set(view.hidden.map(sourceKey));
   return view.recordings.map(({sources}) => {
+    sources = sources.filter(({track}) => Object.hasOwn(providers,track.source.service));
+    if (!sources.length) return null;
     const tracks = sources.map(({track:{source, metadata}, own, imported}) => ({
       service:source.service, track_id:source.track_id,
       title:metadata.title, artist:metadata.artists.join(", "),
@@ -42,7 +44,7 @@ function libraryRows(view) {
       }
     }
     return searchable(tracks, tracks.some(track => track.imported && hidden.has(sourceKey(track))));
-  });
+  }).filter(Boolean);
 }
 
 function selectedSource(row, filter) {
@@ -207,7 +209,7 @@ function trackRow() {
   function show(selected) {
     track = selected;
     const name = providers[track.service];
-    embedded = embeddedProviders.has(track.service) && (!guestMode || track.service === "youtube");
+    embedded = embeddedProviders.has(track.service) && !guestMode;
     tr.dataset.sourceKey = sourceKey(track);
     tr.dataset.embedded = embedded ? "true" : "false";
     tr.dataset.trackTitle = track.title;

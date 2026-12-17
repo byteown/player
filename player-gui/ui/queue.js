@@ -103,7 +103,7 @@ function startEntry(entry, attempted = new Set()) {
   if (!attempted.size) message("library-message");
   attempted.add(entry);
   const run = queueRun = {entry, attempted, position, lastError:"", sources:entry.sources.filter(t =>
-    t.service === "local" || (embeddedProviders.has(t.service) && (!guestMode || t.service === "youtube"))
+    t.service === "local" || (embeddedProviders.has(t.service) && !guestMode)
   ), pending:false};
   drawQueue();
   trySource(run);

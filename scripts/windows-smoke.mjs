@@ -11,7 +11,6 @@ const profile=process.argv.includes("--release")?"release":"debug";
 const guiPath=process.argv.find(arg=>arg.startsWith("--gui="))?.slice(6)
   ?? "target/"+profile+"/player-gui.exe";
 await fs.access(guiPath);
-const verifyVideo = process.argv.includes("--youtube");
 const dir = await fs.mkdtemp(path.join(os.tmpdir(),"player-webview-smoke-"));
 const sleep = ms => new Promise(resolve => setTimeout(resolve,ms));
 async function freePort(){
@@ -64,8 +63,6 @@ try {
     WEBVIEW2_USER_DATA_FOLDER:path.join(dir,"profile"),
     WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS:"--mute-audio --remote-debugging-address=127.0.0.1 --remote-debugging-port="+inspect
   };
-  delete env.PLAYER_YOUTUBE_CLIENT_ID;
-  delete env.PLAYER_YOUTUBE_CLIENT_SECRET;
   delete env.PLAYER_SPOTIFY_CLIENT_ID;
   delete env.PLAYER_YANDEX_CLIENT_ID;
   delete env.PLAYER_YANDEX_CLIENT_SECRET;
@@ -231,18 +228,16 @@ try {
   await evaluate("document.querySelector('#open-settings').click()");
   await capture("settings");
   await evaluate("document.querySelector('#open-connections').click()");
-  await waitFor(()=>evaluate("document.querySelector('#spotify-status')?.textContent?.includes('Client ID')"));
-  assert.equal(await evaluate("document.querySelector('#spotify-connect').hidden"),true);
-  await waitFor(()=>evaluate("document.querySelector('#yandex-status')?.textContent?.includes('Client ID')"));
-  assert.equal(await evaluate("document.querySelector('#yandex-connect').hidden"),true);
-  await waitFor(()=>evaluate("document.querySelector('#youtube-status')?.textContent?.includes('Google')"));
-  assert.equal(await evaluate("document.querySelector('#youtube-connect').hidden"),true);
+  for (const prefix of ["spotify","yandex"]) {
+    await waitFor(()=>evaluate(`document.querySelector('#${prefix}-status').textContent.includes('Test ')`));
+    assert.equal(await evaluate(`document.querySelector('#${prefix}-connect').hidden`),false);
+  }
+  assert.equal(await evaluate("document.querySelectorAll('#connections-dialog .provider-card').length"),2);
   await capture("connections");
   await cdp("Emulation.setDeviceMetricsOverride",{width:375,height:720,deviceScaleFactor:1,mobile:false});
   assert.equal(await evaluate("document.documentElement.scrollWidth <= innerWidth"),true);
   await evaluate("document.querySelector('#connections-dialog').close()");
   await capture("narrow");
-  assert.equal(await evaluate("embeddedProviders.has('youtube')"),true);
   await click("#open-settings");
   await click("#signout");
   await waitFor(()=>evaluate("!busy && document.querySelector('#signin')?.hidden === false"));
@@ -270,7 +265,7 @@ try {
     console.log("Independent queue and empty flow verified");
   }
   let playFixture;
-  if (process.argv.includes("--mixed") || process.argv.includes("--soak") || process.argv.includes("--wav")) {
+  if (process.argv.includes("--queue") || process.argv.includes("--soak") || process.argv.includes("--wav")) {
     // Pretend the native file chooser registered a silent PCM fixture.
     // These paths only exist inside this run's isolated temporary directory.
     const audio=await registerWav(dir,origin+"/\n"+account.login);
@@ -285,10 +280,9 @@ try {
       const {measurePlayback}=await import("./measure-playback.mjs");
       await measurePlayback(gui.pid,evaluate,audio);
     }
-    if (process.argv.includes("--mixed")) {
-      const video = {service:"youtube",track_id:"jNQXAC9IVRw",title:"Public video"};
-      await evaluate("(()=>{queue.clear();for(const t of "+JSON.stringify([audio,video,audio])+")queue.add([t]);startEntry(queue.order[0]);return true;})()");
-      for(const [index,service] of [[0,"local"],[1,"youtube"],[2,"local"]]){
+    if (process.argv.includes("--queue")) {
+      await evaluate("(()=>{queue.clear();for(const t of "+JSON.stringify([audio,audio])+")queue.add([t]);startEntry(queue.order[0]);return true;})()");
+      for(const [index,service] of [[0,"local"],[1,"local"]]){
         await waitFor(()=>evaluate("queue.index === "+index+" && localPlayback?.source === '"+service+"' && localPlayback.state === 'playing' && localPlayback.position > 0"),45000);
         console.log("Playback confirmed",index,service);
         assert.equal(await evaluate("document.querySelector('#open-queue').getBoundingClientRect().bottom <= document.querySelector('.topbar').getBoundingClientRect().top"),true);
@@ -305,46 +299,14 @@ try {
         }
       }
       await waitFor(()=>evaluate("localPlayback?.state === 'finished'"));
-      assert.equal(await evaluate("youtube.active"),false);
       await click("#local-close");
     }
-  }
-  if (verifyVideo) {
-    await cdp("Network.enable");
-    ws.addEventListener("message",e=>{
-      const {method,params}=JSON.parse(e.data);
-      if(method==="Network.loadingFailed") console.log("Resource",params.type,params.errorText);
-      if(method==="Network.responseReceived" && ["Document","Script"].includes(params.type))
-        console.log(params.type,new URL(params.response.url).origin,params.response.status);
-    });
-    const video = process.argv.includes("--to-end") ? "jNQXAC9IVRw" : "M7lc1UVf-VE";
-    await evaluate("playProvider({track_id:"+JSON.stringify(video)+",title:'YouTube Player API'},'youtube')");
-    await waitFor(()=>evaluate("document.querySelector('#youtube-frame iframe')?.clientHeight >= 200"));
-    await waitFor(()=>evaluate("document.querySelector('#youtube-frame iframe')?.contentDocument === null"));
-    console.log("Frame loaded under",await evaluate("location.origin"));
-    const result = await waitFor(()=>evaluate("localPlayback?.state === 'playing' && localPlayback?.position > 1 ? 'playing' : document.querySelector('#local-message').textContent || null"),30000);
-    console.log("YouTube result",result);
-    if(result === "playing"){
-      await evaluate("document.querySelector('#local-toggle').click()");
-      await waitFor(()=>evaluate("localPlayback?.state === 'paused'"));
-      const paused = await evaluate("localPlayback.position");
-      console.log("Paused at",paused,"of",await evaluate("localPlayback.duration"));
-      await evaluate("document.querySelector('#local-toggle').click()");
-      await waitFor(()=>evaluate("localPlayback?.state === 'playing' && localPlayback.position > "+(paused+1)));
-      if (process.argv.includes("--to-end")) {
-        await waitFor(()=>evaluate("localPlayback?.finished && localPlayback.state === 'finished'"),180000);
-        console.log("Finished at",await evaluate("localPlayback.position"));
-      }
-      await evaluate("document.querySelector('#local-close').click()");
-      assert.equal(await evaluate("youtube.active"),false);
-    }
-    assert.equal(result,"playing");
   }
   await evaluate("document.querySelector('#open-settings').click()");
   await evaluate("document.querySelector('#signout').click()");
   await waitFor(()=>evaluate("document.querySelector('#signin')?.hidden === false"));
   assert.equal(await evaluate("document.querySelector('#queue-size').textContent"),"0");
-  console.log("OK WebView2: sign-in, grouped imports, source selection, likes, hiding, queue editing and restore, sorting, three provider settings, narrow viewport, sign-out");
+  console.log("OK WebView2: sign-in, grouped imports, source selection, likes, hiding, queue editing and restore, sorting, two provider settings, narrow viewport, sign-out");
   if (process.argv.includes("--guest")) {
     await click("#continue-guest");
     await waitFor(()=>evaluate("document.querySelector('#guest-notice').open"));

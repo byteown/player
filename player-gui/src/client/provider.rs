@@ -167,14 +167,14 @@ impl Client {
     pub fn sync_connected_providers(&self) -> Result<ProviderSyncReport, ClientError> {
         let _ = self.active_session()?;
         let mut report = ProviderSyncReport::default();
-        for service in [Service::Spotify, Service::YandexMusic, Service::YouTube] {
+        for service in [Service::Spotify, Service::YandexMusic] {
             if self.is_provider_cooled_down(service) {
                 continue;
             }
             let outcome = match service {
                 Service::Spotify => self.try_sync_spotify(),
                 Service::YandexMusic => self.try_sync_yandex(),
-                Service::YouTube => self.try_sync_youtube(),
+                Service::YouTube => continue,
             };
             match outcome {
                 Ok(Some(changed)) => {
@@ -183,11 +183,7 @@ impl Client {
                 }
                 Ok(None) => {}
                 Err(ClientError::SignedOut) => return Err(ClientError::SignedOut),
-                Err(
-                    ClientError::SpotifyRateLimited
-                    | ClientError::YandexRateLimited
-                    | ClientError::YoutubeRateLimited,
-                ) => {
+                Err(ClientError::SpotifyRateLimited | ClientError::YandexRateLimited) => {
                     self.set_provider_cooldown(service, Duration::from_secs(300));
                     report.rate_limited.push(service);
                 }
@@ -390,7 +386,6 @@ mod tests {
         }
         client.set_provider_cooldown(Service::Spotify, Duration::from_secs(120));
         client.set_provider_cooldown(Service::YandexMusic, Duration::from_secs(120));
-        client.set_provider_cooldown(Service::YouTube, Duration::from_secs(120));
         let report = client.sync_connected_providers().unwrap();
         assert!(report.synced.is_empty());
         assert!(!report.changed);

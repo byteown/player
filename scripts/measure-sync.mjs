@@ -39,9 +39,9 @@ try {
   const ms=start=>+(performance.now()-start).toFixed(2);
   for(const size of [100,1000,10000,50000]){
     const body=JSON.stringify({base_revision:revision,
-      connection:{service:"youtube",account_id:"fixture",display_name:"Sample"},
+      connection:{service:"yandex_music",account_id:"fixture",display_name:"Sample"},
       tracks:Array.from({length:size},(_,i)=>({
-        source:{kind:"remote",service:"youtube",track_id:String(i).padStart(11,"0")},
+        source:{kind:"remote",service:"yandex_music",track_id:String(i).padStart(11,"0")},
         metadata:{title:"Трек "+i,artists:["Группа "+i%71],album:"Альбом "+i%10,duration_ms:180000}
       }))
     });

@@ -11,7 +11,6 @@ const connectionsDialog = $("connections-dialog");
 const providers = {
   spotify: "Spotify",
   yandex_music: "Яндекс Музыка",
-  youtube: "YouTube Music",
 };
 const errors = {
   invalid_credentials: "Проверь логин и пароль.",
@@ -40,13 +39,7 @@ const errors = {
   yandex_conflict: "Библиотека изменилась во время импорта. Обнови её и попробуй снова.",
   playback_device: "Не удалось открыть устройство вывода звука.",
   spotify_conflict: "Библиотека изменилась во время импорта. Обнови её и попробуй снова.",
-  youtube_configuration: "Настрой OAuth-клиент Google или сбрось к встроенному входу.",
-  youtube_disconnected: "YouTube Music не подключён или вход отменён.",
-  youtube_unavailable: "Не удалось получить данные YouTube Music. Проверь подключение и сеть.",
-  youtube_rate_limited: "YouTube временно ограничил запросы. Повтори позже.",
-  youtube_incomplete: "Не удалось подтвердить полный список лайков YouTube Music. Библиотека сохранена без изменений.",
-  youtube_conflict: "Библиотека изменилась во время импорта. Повтори попытку.",
-  invalid_track: "Проверь название и ссылку на трек Spotify, Яндекс Музыки или YouTube.",
+  invalid_track: "Проверь название и ссылку на трек Spotify или Яндекс Музыки.",
   unavailable: "Сервер недоступен. Проверь подключение и повтори.",
   too_many_requests: "Слишком много запросов. Повтори через минуту.",
   unexpected: "Не удалось выполнить запрос. Попробуй ещё раз.",
@@ -66,15 +59,11 @@ let registering = false;
 let guestMode = false;
 let returningToGuest = false;
 const embeddedProviders = new Set();
-const providerCommands = { spotify: "spotify", yandex_music: "yandex", youtube: "youtube" };
+const providerCommands = { spotify: "spotify", yandex_music: "yandex" };
 for (const [service, command] of Object.entries(providerCommands)) {
-  invoke(command + "_embedded_available").then(async (available) => {
+  invoke(command + "_embedded_available").then((available) => {
     if (available) {
       embeddedProviders.add(service);
-      if (service === "youtube") {
-        const origin = await invoke("youtube_frame_origin").catch(() => null);
-        if (origin) youtube.setOrigin(origin);
-      }
     }
     if (library) render();
   }).catch(() => {});
@@ -178,10 +167,6 @@ function status(text, offline = false) {
 }
 
 function showSignin(text = "", createAccount = false, fromGuest = false) {
-  if (youtube.active) {
-    youtube.close();
-    renderPlayback(null);
-  }
   if (flow) { stopFlow(); void controlPlayback("close"); }
   detachQueue();
   clearQueue();
@@ -235,10 +220,6 @@ function setRegistration(enabled) {
 }
 
 function showLibrary(login, newLibrary, local = false) {
-  if (youtube.active) {
-    youtube.close();
-    renderPlayback(null);
-  }
   if (flow) { stopFlow(); void controlPlayback("close"); }
   detachQueue();
   clearQueue();
@@ -495,9 +476,6 @@ function bindConnection(prefix, label) {
   const saveConfigBtn = $(prefix + "-config-save");
   const clearConfigBtn = $(prefix + "-config-clear");
   const configNote = $(prefix + "-config-note");
-  const youtubeCookiesInput = prefix === "youtube" ? $("youtube-cookies-input") : null;
-  const youtubeCookiesSave = prefix === "youtube" ? $("youtube-cookies-save") : null;
-  const youtubeCookieBox = prefix === "youtube" ? $("youtube-cookie-box") : null;
   const yandexTokenInput = prefix === "yandex" ? $("yandex-token-input") : null;
   const yandexTokenSubmit = prefix === "yandex" ? $("yandex-token-submit") : null;
   const yandexTokenBox = prefix === "yandex" ? $("yandex-token-box") : null;
@@ -510,7 +488,6 @@ function bindConnection(prefix, label) {
     reload.hidden = !status.connected;
     disconnect.hidden = !(status.account || status.connected);
     if (status.connected) {
-      if (youtubeCookieBox) youtubeCookieBox.hidden = true;
       if (yandexTokenBox) yandexTokenBox.hidden = true;
     }
     if (status.account) {
@@ -539,9 +516,8 @@ function bindConnection(prefix, label) {
       clientSecretInput.disabled = envLocked;
       clientSecretInput.placeholder = status.has_secret
         ? "Сохранён в защищённом хранилище"
-        : (prefix === "youtube" ? "Обязательно для OAuth" : "Необязательно");
+        : "Необязательно";
     }
-    if (youtubeCookieBox && (!usingDefault || status.connected)) youtubeCookieBox.hidden = true;
     if (yandexTokenBox && (!usingDefault || status.connected)) yandexTokenBox.hidden = true;
     saveConfigBtn.disabled = envLocked;
     clearConfigBtn.disabled = envLocked;
@@ -559,7 +535,6 @@ function bindConnection(prefix, label) {
     if (busy) return;
     busy = true;
     const buttons = [connect, reload, disconnect, saveConfigBtn, clearConfigBtn];
-    if (youtubeCookiesSave) buttons.push(youtubeCookiesSave);
     if (yandexTokenSubmit) buttons.push(yandexTokenSubmit);
     for (const button of buttons) button.disabled = true;
     statusText.textContent = "Проверяем подключение…";
@@ -577,7 +552,6 @@ function bindConnection(prefix, label) {
     } finally {
       busy = false;
       for (const button of [connect, reload, disconnect]) button.disabled = false;
-      if (youtubeCookiesSave) youtubeCookiesSave.disabled = false;
       if (yandexTokenSubmit) yandexTokenSubmit.disabled = false;
       saveConfigBtn.disabled = envLocked;
       clearConfigBtn.disabled = envLocked;
@@ -600,29 +574,10 @@ function bindConnection(prefix, label) {
   connectionsDialog.addEventListener("close", () => {
     generation++;
     if (clientSecretInput) clientSecretInput.value = "";
-    if (youtubeCookiesInput) youtubeCookiesInput.value = "";
-    if (youtubeCookieBox) youtubeCookieBox.hidden = true;
     if (yandexTokenInput) yandexTokenInput.value = "";
     if (yandexTokenBox) yandexTokenBox.hidden = true;
     invoke(prefix + "_cancel").catch(() => {});
   });
-
-  if (youtubeCookiesSave && youtubeCookiesInput) {
-    youtubeCookiesSave.addEventListener("click", () => run(async () => {
-      const cookies = youtubeCookiesInput.value;
-      youtubeCookiesInput.value = "";
-      await invoke("youtube_connect_cookies", { cookies });
-      if (youtubeCookieBox) youtubeCookieBox.hidden = true;
-      await update();
-      await importLikes();
-    }));
-    youtubeCookiesInput.addEventListener("keydown", (event) => {
-      if (event.key === "Enter") {
-        event.preventDefault();
-        youtubeCookiesSave.click();
-      }
-    });
-  }
 
   if (yandexTokenSubmit && yandexTokenInput) {
     yandexTokenSubmit.addEventListener("click", () => run(async () => {
@@ -667,12 +622,6 @@ function bindConnection(prefix, label) {
       yandexTokenInput?.focus();
       return "manual";
     }
-    if (prefix === "youtube" && begin?.mode === "browser_cookies") {
-      if (youtubeCookieBox) youtubeCookieBox.hidden = false;
-      statusText.textContent = "Войди в YouTube Music в браузере и вставь Cookie (или Copy as cURL) ниже для импорта.";
-      youtubeCookiesInput?.focus();
-      return "manual";
-    }
     if (begin?.mode === "device" && begin.user_code) {
       statusText.textContent = "Введи код " + begin.user_code + " на открытой странице.";
     } else {
@@ -696,14 +645,12 @@ function bindConnection(prefix, label) {
 }
 
 const refreshSpotify = bindConnection("spotify", "Spotify");
-const refreshYoutube = bindConnection("youtube", "YouTube Music");
 const refreshYandex = bindConnection("yandex", "Яндекс Музыки");
 $("open-connections").addEventListener("click", () => {
   settingsDialog.close();
   connectionsDialog.showModal();
   refreshSpotify();
   refreshYandex();
-  refreshYoutube();
 });
 
 $("signout").addEventListener("click", async () => {

@@ -36,14 +36,14 @@ test("publishes actual state changes and ignores redundant or unavailable action
  assert.deepEqual(c.actions,["toggle_pause","toggle_pause","next"]);
  assert.equal(c.updates[1].status,"paused");
  await new Promise(setImmediate);
- c.context.localPlayback.source="youtube";
+ c.context.localPlayback=null;
  c.publish();
  c.press("next");
  assert.equal(c.actions.length,3);
  assert.equal(c.updates[2].status,"idle");
 });
 
-test("serializes slow platform updates and clears controls when switching to YouTube",async()=>{
+test("serializes slow platform updates and clears controls when stopping playback",async()=>{
   const c=controls();
   let finish;
   c.context.invoke=(command,update)=>{
@@ -55,7 +55,7 @@ test("serializes slow platform updates and clears controls when switching to You
   await new Promise(setImmediate);
   c.context.localPlayback.state="paused";
   c.publish();
-  c.context.localPlayback.source="youtube";
+  c.context.localPlayback=null;
   c.publish();
   assert.equal(c.updates.length,1);
   finish(true);

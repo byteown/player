@@ -12,7 +12,6 @@ mod provider_config;
 mod queue_store;
 mod server_config;
 mod session_vault;
-mod youtube_frame;
 
 use std::sync::Arc;
 
@@ -181,7 +180,6 @@ async fn flow_candidates(
     query: String,
 ) -> Result<Vec<player_library::Track>, ClientError> {
     request_client(server, move |client| match service {
-        Service::YouTube => client.youtube_candidates(&query),
         Service::YandexMusic if cfg!(feature = "yandex-playback") => {
             client.yandex_candidates(&query)
         }
@@ -228,73 +226,6 @@ async fn spotify_import(server: State<'_, Arc<ServerManager>>) -> Result<(), Cli
 #[tauri::command]
 async fn spotify_disconnect(server: State<'_, Arc<ServerManager>>) -> Result<(), ClientError> {
     request_client(server, Client::spotify_disconnect).await
-}
-
-#[derive(serde::Serialize)]
-#[serde(tag = "mode", rename_all = "snake_case")]
-enum YoutubeBeginResponse {
-    BrowserCookies,
-    Oauth,
-}
-
-#[tauri::command]
-async fn youtube_status(
-    server: State<'_, Arc<ServerManager>>,
-) -> Result<client::ConnectionStatus, ClientError> {
-    request_client(server, Client::youtube_status).await
-}
-
-#[tauri::command]
-async fn youtube_begin(
-    app: AppHandle,
-    server: State<'_, Arc<ServerManager>>,
-) -> Result<YoutubeBeginResponse, ClientError> {
-    match request_client(server.clone(), Client::youtube_begin).await? {
-        client::YoutubeBegin::BrowserCookies(url) => {
-            if app.opener().open_url(url.as_str(), None::<&str>).is_err() {
-                return Err(ClientError::YoutubeUnavailable);
-            }
-            Ok(YoutubeBeginResponse::BrowserCookies)
-        }
-        client::YoutubeBegin::BrowserOAuth(url) => {
-            if app.opener().open_url(url.as_str(), None::<&str>).is_err() {
-                let _ = request_client(server, Client::youtube_cancel).await;
-                return Err(ClientError::YoutubeUnavailable);
-            }
-            Ok(YoutubeBeginResponse::Oauth)
-        }
-    }
-}
-
-#[tauri::command]
-async fn youtube_finish(server: State<'_, Arc<ServerManager>>) -> Result<bool, ClientError> {
-    request_client(server, Client::youtube_finish).await
-}
-
-#[tauri::command]
-async fn youtube_connect_cookies(
-    server: State<'_, Arc<ServerManager>>,
-    cookies: String,
-) -> Result<(), ClientError> {
-    request_client(server, move |client| {
-        client.youtube_complete_cookies(cookies)
-    })
-    .await
-}
-
-#[tauri::command]
-async fn youtube_cancel(server: State<'_, Arc<ServerManager>>) -> Result<(), ClientError> {
-    request_client(server, Client::youtube_cancel).await
-}
-
-#[tauri::command]
-async fn youtube_import(server: State<'_, Arc<ServerManager>>) -> Result<(), ClientError> {
-    request_client(server, Client::youtube_import).await
-}
-
-#[tauri::command]
-async fn youtube_disconnect(server: State<'_, Arc<ServerManager>>) -> Result<(), ClientError> {
-    request_client(server, Client::youtube_disconnect).await
 }
 
 #[tauri::command]
@@ -573,7 +504,7 @@ async fn like_source(
     revision: i64,
     track: client::Track,
 ) -> Result<Changed, ClientError> {
-    if !track.is_valid() {
+    if track.service == Service::YouTube || !track.is_valid() {
         return Err(ClientError::InvalidTrack);
     }
     request_client(server, move |client| {
@@ -669,7 +600,6 @@ pub fn run() {
             };
             let server_config_path = data_dir.join("server.json");
             app.manage(Arc::new(ServerManager::new(server_config_path, account_db)));
-            youtube_frame::setup(app);
             #[cfg(any(windows, target_os = "linux", all(test, target_os = "macos")))]
             app.manage(media_keys::MediaKeys::default());
             Ok(())
@@ -689,15 +619,6 @@ pub fn run() {
             spotify_cancel,
             spotify_import,
             spotify_disconnect,
-            youtube_frame::youtube_embedded_available,
-            youtube_frame::youtube_frame_origin,
-            youtube_status,
-            youtube_begin,
-            youtube_finish,
-            youtube_connect_cookies,
-            youtube_cancel,
-            youtube_import,
-            youtube_disconnect,
             sync_providers,
             save_provider_config,
             clear_provider_config,

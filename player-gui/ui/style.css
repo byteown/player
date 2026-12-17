@@ -441,26 +441,6 @@ body:has(.local-player:not([hidden])) .sidebar { height: calc(100vh - 76px); }
   .now-icon, .volume > span { display: none; }
 }
 
-#youtube-frame {
-  margin: 0 auto 12px;
-  width: min(100%, 560px);
-  height: clamp(200px, 38vh, 315px);
-  background: black;
-}
-#youtube-frame iframe { width: 100%; height: 100%; display: block; border: 0; }
-#youtube-frame.audio-only {
-  position: fixed;
-  right: 0;
-  bottom: 0;
-  width: 200px;
-  height: 200px;
-  margin: 0;
-  opacity: 0.01;
-  z-index: -1;
-  pointer-events: none;
-  overflow: hidden;
-}
-
 th:last-child { width: 96px; }
 .track-details { display: flex; align-items: center; gap: 10px; }
 .track-details img { width: 46px; height: 46px; object-fit: cover; border-radius: 6px; }

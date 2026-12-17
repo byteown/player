@@ -1,5 +1,4 @@
 mod services;
-mod youtube;
 
 use std::{
     ffi::OsStr,
@@ -41,9 +40,7 @@ fn main() -> Result<()> {
     let mut args = std::env::args_os().skip(1);
     let first = args.next();
 
-    if let Some(command @ ("--open" | "--youtube-playlist")) =
-        first.as_deref().and_then(OsStr::to_str)
-    {
+    if let Some(command @ "--open") = first.as_deref().and_then(OsStr::to_str) {
         let Some(value) = args.next() else {
             bail!("Usage: player-bin {command} <URL>");
         };
@@ -54,14 +51,7 @@ fn main() -> Result<()> {
             bail!("The URL must be valid UTF-8");
         };
         let (service, url) = services::parse_url(value)?;
-
-        if command == "--open" {
-            return services::open_url(service, &url);
-        }
-        if service != services::Service::YouTube {
-            bail!("Expected a YouTube playlist URL");
-        }
-        return youtube::print_playlist(&url);
+        return services::open_url(service, &url);
     }
 
     let paths = first.into_iter().chain(args).map(PathBuf::from).collect();

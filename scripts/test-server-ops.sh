@@ -93,7 +93,7 @@ TOKEN="$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["token"])' "
 curl -fsS -X POST "$URL1/v2/likes/changes" \
     -H "Authorization: Bearer $TOKEN" \
     -H "Content-Type: application/json" \
-    -d '{"base_revision":0,"changes":[{"op":"like","track":{"service":"youtube","track_id":"dQw4w9WgXcQ","title":"Before Backup","artist":"Tester"}}]}' >/dev/null
+    -d '{"base_revision":0,"changes":[{"op":"like","track":{"service":"yandex_music","track_id":"dQw4w9WgXcQ","title":"Before Backup","artist":"Tester"}}]}' >/dev/null
 
 # 5. Online backup while server is serving + read-only check
 BACKUP_JSON="$("$SERVER_BIN" backup "$BACKUP")"

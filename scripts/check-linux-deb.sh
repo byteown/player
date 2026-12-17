@@ -52,7 +52,4 @@ expected.write("DEB",offset+tag.length-3,"ascii");
 assert.ok(expected.equals(readFileSync(process.argv[3])),"Packaged binary differs from release");
 JS
 cmp "$root/player-gui/icons/icon.png" "$usr/share/icons/hicolor/32x32/apps/player-gui.png"
-for asset in index.html frame.js frame.css; do
-    cmp "$root/player-gui/youtube-frame/$asset" "$usr/lib/Player/youtube-frame/$asset"
-done
 echo "Player DEB OK"

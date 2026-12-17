@@ -56,6 +56,26 @@ pub struct SavedQueue {
     volume: f32,
 }
 impl SavedQueue {
+    // Older queues may have a retired source alongside one that still plays.
+    // Reindex occurrences without changing shuffle order or the active track.
+    fn supported(mut self) -> Self {
+        let mut next = 0;
+        let mut indices = Vec::with_capacity(self.items.len());
+        self.items.retain_mut(|sources| {
+            sources.retain(|source| source.service != "youtube");
+            let keep = !sources.is_empty();
+            indices.push(keep.then_some(next));
+            next += usize::from(keep);
+            keep
+        });
+        self.order = self.order.into_iter().filter_map(|i| indices[i]).collect();
+        self.current = self.current.and_then(|i| indices[i]);
+        if self.current.is_none() {
+            self.position = 0.0;
+        }
+        self
+    }
+
     fn valid(&self) -> bool {
         let n = self.items.len();
         n <= 50_000
@@ -150,6 +170,7 @@ impl QueueStore {
             serde_json::from_str::<SavedQueue>(&s)
                 .ok()
                 .filter(SavedQueue::valid)
+                .map(SavedQueue::supported)
                 .ok_or(ClientError::AccountStorage)
         })
         .transpose()
@@ -158,7 +179,8 @@ impl QueueStore {
         if !queue.valid() {
             return Err(ClientError::InvalidTrack);
         }
-        let data = serde_json::to_string(&queue).map_err(|_| ClientError::InvalidTrack)?;
+        let data =
+            serde_json::to_string(&queue.supported()).map_err(|_| ClientError::InvalidTrack)?;
         if data.len() > 32 * 1024 * 1024 {
             return Err(ClientError::InvalidTrack);
         }
@@ -185,6 +207,42 @@ fn audio_extension(path: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn retired_queue_items_preserve_supported_sources_and_shuffled_cursor() {
+        let old = Source {
+            service: "youtube".into(),
+            track_id: "old".into(),
+            title: "Old".into(),
+        };
+        let song = Source {
+            service: "spotify".into(),
+            track_id: "song".into(),
+            title: "Song".into(),
+        };
+        for current in [0, 1] {
+            let saved = SavedQueue {
+                items: vec![
+                    vec![old.clone()],
+                    vec![old.clone(), song.clone()],
+                    vec![song.clone()],
+                ],
+                order: vec![2, 0, 1],
+                current: Some(current),
+                shuffle: true,
+                repeat: "all".into(),
+                position: 23.0,
+                volume: 0.6,
+            }
+            .supported();
+            assert!(saved.valid());
+            assert_eq!(saved.items[0].len(), 1);
+            assert_eq!(saved.items[0][0].service, "spotify");
+            assert_eq!(saved.order, [1, 0]);
+            assert_eq!(saved.current, (current == 1).then_some(0));
+            assert_eq!(saved.position, if current == 1 { 23.0 } else { 0.0 });
+        }
+    }
+
     #[test]
     fn files_and_order_survive_only_in_the_authorized_scope() {
         let dir = std::env::temp_dir().join(format!(

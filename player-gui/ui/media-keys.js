@@ -8,7 +8,7 @@ let pendingMedia = null;
 let mediaRetryAt = 0;
 
 function mediaAction(action) {
-  if (!localPlayback?.title || localPlayback.source === "youtube") return;
+  if (!localPlayback?.title) return;
   if (action === "play" || action === "pause") {
     const expected = action === "play" ? "paused" : "playing";
     if (localPlayback.state === expected) void controlPlayback("toggle_pause");
@@ -21,7 +21,7 @@ function mediaAction(action) {
 
 function publishMedia(snapshot) {
   if (!nativeMedia) return;
-  const external = !snapshot?.title || snapshot.source === "youtube";
+  const external = !snapshot?.title;
   const update = {
     title:external ? "" : snapshot.title,
     status:external ? "idle" : snapshot.state,
@@ -65,7 +65,7 @@ window.addEventListener("keydown",event=>{
   const keys = {MediaTrackNext:"next", MediaTrackPrevious:"previous", MediaStop:"close",
     MediaPlay:"play", MediaPause:"pause",
     MediaPlayPause:localPlayback?.state === "paused" ? "play" : "pause"};
-  if (Object.hasOwn(keys,event.key) && localPlayback?.title && localPlayback.source !== "youtube") {
+  if (Object.hasOwn(keys,event.key) && localPlayback?.title) {
     event.preventDefault();
     mediaAction(keys[event.key]);
   }

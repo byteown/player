@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import {readFileSync} from "node:fs";
 import {runInNewContext} from "node:vm";
 
-test("background notifications refresh native state without touching a YouTube frame",async()=>{
+test("background notifications refresh native state",async()=>{
   let channel;
   const calls=[];
   const element={addEventListener(){}};
@@ -11,7 +11,6 @@ test("background notifications refresh native state without touching a YouTube f
     window:{__TAURI__:{core:{Channel:class {constructor(){channel=this;}}}},addEventListener(){}},
     document:{hidden:true,querySelectorAll:()=>[]},
     $:()=>element, togglePanel(){},setInterval(){},
-    youtube:{active:false,send:()=>assert.fail("Unexpected frame command")},
     invoke:async(command,params)=>{
       calls.push(command);
       if(command==="playback") assert.equal(params.control.type,"status");
@@ -25,9 +24,6 @@ test("background notifications refresh native state without touching a YouTube f
   channel.onmessage();
   channel.onmessage();
   await new Promise(setImmediate);
-  assert.equal(calls.length,3);
-  context.youtube.active=true;
-  channel.onmessage();
   assert.equal(calls.length,3);
 });
 
@@ -67,7 +63,6 @@ test("volume adjustments preserve level across track switches without cancelling
     publishMedia(){},
     togglePanel(){},
     setInterval(){},
-    youtube:{active:false,close(){},open(){},send(){}},
     invoke:async(command,params)=>{
       if(command==="subscribe_playback") return;
       if(command==="playback"){
@@ -106,9 +101,9 @@ test("queue preserves specific playback error instead of overwriting with no-sou
     window:{__TAURI__:{core:{Channel:class {constructor(){}}}},addEventListener:noop},
     document:{hidden:false,querySelectorAll:()=>[]},
     $:id=>{if(!elements.has(id)) elements.set(id,stubEl()); return elements.get(id);},
-    providers:{yandex_music:"Яндекс Музыка",youtube:"YouTube"},
-    providerCommands:{yandex_music:"yandex",youtube:"youtube"},
-    embeddedProviders:new Set(["yandex_music","youtube"]),
+    providers:{yandex_music:"Яндекс Музыка"},
+    providerCommands:{yandex_music:"yandex"},
+    embeddedProviders:new Set(["yandex_music"]),
     guestMode:false,
     library:{tracks:[]},
     flow:null,
@@ -130,7 +125,6 @@ test("queue preserves specific playback error instead of overwriting with no-sou
     queueMicrotask,
     localTime:s=>String(s),
     message:(id,text="")=>messages.push({id,text}),
-    youtube:{active:false,close:noop,open:noop,send:noop},
     invoke:async(command)=>{
       if(command==="subscribe_playback") return;
       if(command==="playback") return {title:null,source:"local",state:"idle",volume:1,paused:true,finished:false};

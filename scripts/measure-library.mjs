@@ -17,7 +17,7 @@ export async function measureLibrary(size) {
   try {
     const recordings=Array.from({length:size},(_,i)=>({sources:[{
       imported:true,own:false,track:{
-        source:{kind:"remote",service:"youtube",track_id:String(i).padStart(11,"0")},
+        source:{kind:"remote",service:"yandex_music",track_id:String(i).padStart(11,"0")},
         metadata:{title:"Трек "+(size-i),artists:["Группа "+(i%71)],album:"Альбом "+(i%10),duration_ms:120000+i}
       }
     }]}));

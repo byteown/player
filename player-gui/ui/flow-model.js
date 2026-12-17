@@ -28,7 +28,7 @@ class DiscoveryFlow {
       for (const source of row.sources) {
         this.ids.add(sourceKey(source));
         // Never derive listening preferences from Spotify content.
-        if (source.service === "spotify") continue;
+        if (source.service !== "yandex_music") continue;
         this.recordings.add(musicIdentity(source));
         const artist = foldMusic(source.artist);
         if (!artist || row.hidden || !enabled.has(source.service)) continue;
@@ -42,12 +42,7 @@ class DiscoveryFlow {
     }
     const weight = seed => this.mode === "familiar" ? this.artists.get(seed.artist) : 0;
     this.seeds.sort((a,b)=>weight(b)-weight(a) || a.tie-b.tie);
-    // Keep room for both connected catalogs, even on a large library.
-    const lists = ["yandex_music","youtube"].map(s=>this.seeds.filter(seed=>seed.service===s));
-    this.seeds = [];
-    for (let i=0;i<12 && this.seeds.length<12;i++) {
-      for (const list of lists) if (list[i] && this.seeds.length<12) this.seeds.push(list[i]);
-    }
+    this.seeds = this.seeds.slice(0,12);
   }
 
   seed() {

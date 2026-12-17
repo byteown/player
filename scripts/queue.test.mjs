@@ -7,7 +7,7 @@ const Queue=runInNewContext(readFileSync(new URL("../player-gui/ui/queue-model.j
 test("manual navigation ignores repeat-one and the ordinary queue terminates",()=>{
   const q = new Queue();
   assert.equal(q.neighbor(1),null);
-  const a=q.add(["spotify"]),b=q.add(["local"]),c=q.add(["youtube"]);
+  const a=q.add(["spotify"]),b=q.add(["local"]),c=q.add(["yandex_music"]);
   q.select(c);
   assert.equal(q.neighbor(1,true),null);
   q.cycleRepeat();
@@ -21,7 +21,7 @@ test("manual navigation ignores repeat-one and the ordinary queue terminates",()
 });
 test("shuffle preserves the played prefix and follows the exact occurrence",()=>{
   const q=new Queue(()=>0);
-  const a=q.add(["spotify"]),b=q.add(["spotify"]),c=q.add(["local"]),d=q.add(["youtube"]);
+  const a=q.add(["spotify"]),b=q.add(["spotify"]),c=q.add(["local"]),d=q.add(["yandex_music"]);
   q.select(b);
   q.setShuffle(true);
   assert.equal(q.neighbor(-1),a);
@@ -48,8 +48,8 @@ function controller() {
     PlaybackQueue:Queue,guestMode:false,choosingAudio:false,
     flow:null,stopFlow(){},resumeEntry:null, resumePosition:0, queuePosition:0, queueVolume:1,
     scheduleQueueSave(){},checkpointQueue(){},publishMedia(){},localPlayback:null,
-    providerCommands:{youtube:"youtube",spotify:"spotify",yandex_music:"yandex"},
-    embeddedProviders:new Set(["youtube","spotify","yandex_music"]),
+    providerCommands:{spotify:"spotify",yandex_music:"yandex"},
+    embeddedProviders:new Set(["spotify","yandex_music"]),
     playProvider:track=>starts.push(track.service),
     controlPlayback:()=>{}, message:(_,text)=>messages.push(text),
     $:id=>{if(!elements.has(id))elements.set(id,{addEventListener(){},setAttribute(){}});return elements.get(id);},
@@ -63,7 +63,7 @@ const tick=()=>new Promise(resolve=>setTimeout(resolve,10));
 test("uses alternate sources, advances once on confirmed finish and ignores stale work",async()=>{
  const {queue,startEntry,queueEvent,starts,clearQueue}=controller();
  const first=queue.add([{service:"spotify"},{service:"yandex_music"}]);
- queue.add([{service:"youtube"}]);
+ queue.add([{service:"spotify"}]);
  queue.add([{service:"local"}]);
  startEntry(first);
  queueEvent({state:"loading"});
@@ -75,7 +75,7 @@ test("uses alternate sources, advances once on confirmed finish and ignores stal
  queueEvent({state:"finished"});
  queueEvent({state:"finished"});
  await tick();
- assert.deepEqual(starts,["spotify","yandex_music","youtube"]);
+ assert.deepEqual(starts,["spotify","yandex_music","spotify"]);
  queueEvent({state:"finished"});
  clearQueue();
  await tick();
@@ -84,14 +84,14 @@ test("uses alternate sources, advances once on confirmed finish and ignores stal
 test("all failures stop even with repeat-all",async()=>{
  const {queue,startEntry,queueEvent,starts}=controller();
  queue.add([{service:"spotify"}]);
- queue.add([{service:"youtube"}]);
+ queue.add([{service:"yandex_music"}]);
  queue.cycleRepeat();
  startEntry(queue.order[0]);
  queueEvent({state:"error"});
  await tick();
  queueEvent({state:"error"});
  await tick();
- assert.deepEqual(starts,["spotify","youtube"]);
+ assert.deepEqual(starts,["spotify","yandex_music"]);
  assert.equal(queue.active,false);
 });
 

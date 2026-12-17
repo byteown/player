@@ -12,7 +12,7 @@ function endFlow(session) {
   const anyFailure = session.model.failedServices.size > 0;
   void controlPlayback("close");
   message("library-message", anyFailure
-    ? "Нет доступных рекомендаций. Проверь подключение Яндекс Музыки или YouTube."
+    ? "Нет доступных рекомендаций. Проверь подключение Яндекс Музыки."
     : "Подходящие новые записи закончились. Добавь ещё лайки или начни новый поток.");
 }
 
@@ -49,7 +49,6 @@ async function nextInFlow(session) {
   $("flow-feedback").hidden = true;
   if (!session.model.pool.length) {
     playbackAction++;
-    youtube.close();
     await lastSwitch;
     if (flow !== session) return;
     await invoke("playback",{control:{type:"close"}}).catch(()=>{});
@@ -109,7 +108,7 @@ $("start-flow").addEventListener("click",()=>{
   if (guestMode) return message("library-message","Войди в Player и подключи музыкальный сервис.");
   const model = new DiscoveryFlow(currentRows(library),$("flow-mode").value,embeddedProviders);
   if (!model.seeds.length) return message("library-message",
-    "Для потока нужны лайки с исполнителями из YouTube или Яндекс Музыки и доступный встроенный плеер.");
+    "Для потока нужны лайки с исполнителями из Яндекс Музыки и доступный встроенный плеер.");
   message("library-message");
   if (queue.active && queueRun) {
     resumeEntry = queue.current;
@@ -117,7 +116,6 @@ $("start-flow").addEventListener("click",()=>{
   }
   queueRun = null;
   playbackAction++;
-  youtube.close();
   const session = flow = {model, volume:localPlayback?.volume ?? queueVolume, started:false, switching:false, item:null, loading:null};
   void nextInFlow(session).catch(()=>endFlow(session));
 });

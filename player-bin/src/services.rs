@@ -5,7 +5,6 @@ use url::Url;
 pub enum Service {
     Spotify,
     YandexMusic,
-    YouTube,
 }
 
 pub fn parse_url(input: &str) -> Result<(Service, Url)> {
@@ -22,10 +21,7 @@ pub fn parse_url(input: &str) -> Result<(Service, Url)> {
     let service = match url.host_str() {
         Some("open.spotify.com") => Service::Spotify,
         Some("music.yandex.ru" | "music.yandex.com") => Service::YandexMusic,
-        Some(
-            "youtube.com" | "www.youtube.com" | "m.youtube.com" | "music.youtube.com" | "youtu.be",
-        ) => Service::YouTube,
-        _ => bail!("Expected a Spotify, Yandex Music or YouTube URL"),
+        _ => bail!("Expected a Spotify or Yandex Music URL"),
     };
 
     Ok((service, url))
@@ -35,7 +31,6 @@ pub fn open_url(service: Service, url: &Url) -> Result<()> {
     let name = match service {
         Service::Spotify => "Spotify",
         Service::YandexMusic => "Yandex Music",
-        Service::YouTube => "YouTube",
     };
 
     open::that(url.as_str()).with_context(|| format!("Could not open {name}"))?;
@@ -55,11 +50,6 @@ mod tests {
             (
                 "https://music.yandex.ru/album/1/track/2",
                 Service::YandexMusic,
-            ),
-            ("https://youtu.be/1", Service::YouTube),
-            (
-                "https://music.youtube.com/playlist?list=PL123",
-                Service::YouTube,
             ),
         ] {
             let (actual, url) = parse_url(input).unwrap();

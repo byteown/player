@@ -14,12 +14,10 @@ mod spotify;
 #[cfg(all(test, any(windows, target_os = "linux")))]
 mod tests;
 mod yandex;
-mod youtube;
 pub use provider::{ConnectionStatus, ProviderSyncReport};
 use serde::{Deserialize, Serialize};
 use url::{Host, Url};
 pub use yandex::YandexBegin;
-pub use youtube::YoutubeBegin;
 
 pub use player_library::v1::{Change, Service, Snapshot as Library, Track};
 use player_library::{Recording, Settings, Sort, SourceId, sync, v1::Update};
@@ -126,12 +124,6 @@ pub enum ClientError {
     YandexTrackUnavailable,
     YandexConflict,
     PlaybackDevice,
-    YoutubeConfiguration,
-    YoutubeDisconnected,
-    YoutubeUnavailable,
-    YoutubeRateLimited,
-    YoutubeConflict,
-    YoutubeIncomplete,
     InvalidTrack,
     Unavailable,
     TooManyRequests,
@@ -148,7 +140,6 @@ pub struct Client {
     spotify: Mutex<Option<spotify::Provider>>,
     yandex: Mutex<Option<yandex::Provider>>,
     yandex_token: Arc<Mutex<Option<String>>>,
-    youtube: Mutex<Option<youtube::Provider>>,
     provider_cooldowns: Mutex<HashMap<player_library::Service, Instant>>,
 }
 
@@ -188,7 +179,6 @@ impl Client {
             spotify: Mutex::new(None),
             yandex: Mutex::new(None),
             yandex_token: Arc::new(Mutex::new(None)),
-            youtube: Mutex::new(None),
             provider_cooldowns: Mutex::new(HashMap::new()),
         })
     }
@@ -619,6 +609,9 @@ impl Client {
     }
 
     pub fn clear_provider_config(&self, service: Service) -> Result<ConnectionStatus, ClientError> {
+        if service == Service::YouTube {
+            return Err(ClientError::InvalidTrack);
+        }
         let session = self.active_session()?;
         crate::provider_config::clear_credentials(service, self.base_url.as_str(), &session.login)?;
         self.reset_provider(service)?;
@@ -652,13 +645,7 @@ impl Client {
                 }) = None;
                 self.clear_yandex_token();
             }
-            Service::YouTube => {
-                *self.youtube.lock().unwrap_or_else(|poisoned| {
-                    let mut guard = poisoned.into_inner();
-                    *guard = None;
-                    guard
-                }) = None;
-            }
+            Service::YouTube => return Err(ClientError::InvalidTrack),
         }
         if let Ok(mut cooldowns) = self.provider_cooldowns.lock() {
             cooldowns.clear();
@@ -673,7 +660,7 @@ impl Client {
         match service {
             Service::Spotify => self.spotify_status(),
             Service::YandexMusic => self.yandex_status(),
-            Service::YouTube => self.youtube_status(),
+            Service::YouTube => Err(ClientError::InvalidTrack),
         }
     }
 
