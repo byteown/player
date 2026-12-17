@@ -11,7 +11,7 @@ use crate::session_vault::SessionVault;
 
 mod provider;
 mod spotify;
-#[cfg(all(test, any(windows, target_os = "linux")))]
+#[cfg(all(test, any(windows, target_os = "linux", target_os = "macos")))]
 mod tests;
 mod yandex;
 pub use provider::{ConnectionStatus, ProviderSyncReport};

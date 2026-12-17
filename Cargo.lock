@@ -3649,6 +3649,7 @@ dependencies = [
  "player-library",
  "player-services",
  "rusqlite",
+ "security-framework",
  "serde",
  "serde_json",
  "sha2 0.11.3",

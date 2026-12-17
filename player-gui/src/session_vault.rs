@@ -1,23 +1,23 @@
 //! The persistent session belongs to the OS user and the configured server.
 
-#[cfg(not(any(windows, target_os = "linux")))]
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
 use std::io;
 
 pub struct SessionVault {
     #[cfg(windows)]
     target: Vec<u16>,
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     key: String,
 }
 
 impl SessionVault {
     pub fn new(server: &str) -> Self {
-        #[cfg(not(any(windows, target_os = "linux")))]
+        #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
         let _ = server;
         Self {
             #[cfg(windows)]
             target: Self::scope(server).encode_utf16().chain([0]).collect(),
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
             key: {
                 use sha2::{Digest, Sha256};
                 hex::encode(Sha256::digest(Self::scope(server).as_bytes()))
@@ -25,7 +25,7 @@ impl SessionVault {
         }
     }
 
-    #[cfg(any(windows, target_os = "linux"))]
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
     fn scope(server: &str) -> String {
         let namespace = std::env::var("PLAYER_GUI_SESSION_NAMESPACE")
             .ok()
@@ -39,15 +39,15 @@ impl SessionVault {
         format!("com.byteown.player/session-v1/{namespace}/{server}")
     }
 
-    #[cfg(not(any(windows, target_os = "linux")))]
+    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
     pub fn read(&self) -> io::Result<Option<Vec<u8>>> {
         Ok(None)
     }
-    #[cfg(not(any(windows, target_os = "linux")))]
+    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
     pub fn write(&self, _payload: &mut [u8]) -> io::Result<()> {
         Ok(())
     }
-    #[cfg(not(any(windows, target_os = "linux")))]
+    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
     pub fn clear(&self) -> io::Result<()> {
         Ok(())
     }
@@ -67,6 +67,8 @@ impl player_services::CredentialStore for SessionVault {
 
 #[cfg(target_os = "linux")]
 mod linux;
+#[cfg(target_os = "macos")]
+mod macos;
 
 #[cfg(windows)]
 mod windows {

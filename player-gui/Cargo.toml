@@ -43,5 +43,10 @@ hex = "0.4.3"
 sha2 = "0.11.3"
 zbus = "5.19.0"
 
+[target.'cfg(target_os = "macos")'.dependencies]
+hex = "0.4.3"
+security-framework = "2.11.1"
+sha2 = "0.11.3"
+
 [target.'cfg(target_os = "macos")'.dev-dependencies]
 zbus = "5.19.0"
