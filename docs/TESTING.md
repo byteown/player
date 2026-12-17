@@ -1,5 +1,16 @@
 # Проверки
 
+## Исправления сессий macOS, импорта Spotify, обложек и скорости Яндекс Музыки · 17 декабря 2026
+
+macOS arm64. Все автоматические проверки прошли после финальных правок:
+
+- `cargo fmt --all --check`, `cargo check --workspace --locked`, `cargo check -p player-services --no-default-features --locked`, `cargo check -p player-gui --no-default-features --locked` и `cargo clippy --workspace --all-targets --locked -- -D warnings` прошли без замечаний.
+- `cargo test --workspace --locked`: 91 тест пройден (включая новый тест Keychain в `session_vault::macos` и тесты `client::tests` на macOS), 1 тест MPRIS пропущен (требует изолированной сессии D-Bus).
+- `cargo test -p player-services --all-features --locked`: 29 тестов пройдено (добавлены проверки пустой финальной страницы, сохранения доступных треков при недоступных соседях, разбора JSON-контекста Spotify, нормализации URL обложек Яндекса и лимитов/TTL кэша прямых ссылок).
+- `node --check player-gui/ui/*.js scripts/*.mjs` и `node --test scripts/*.test.mjs`: 24 из 24 пройдено (добавлены проверки `remote_cover` fallback и обработки push-событий в видимом окне).
+
+Живая проверка на реальных аккаунтах Spotify и Яндекс Музыки (перезапуск приложения с сохранением сессии, импорт лайков Spotify, отображение обложек Яндекса и замер времени старта в реальном WebView) остаётся ручной проверкой владельца.
+
 ## Импорт, запуск и обложки · 17 декабря 2026
 
 macOS arm64, код `0fb851c`. Ранее описанные проверки YouTube относятся к старым версиям.
