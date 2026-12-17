@@ -257,25 +257,30 @@ pub(super) fn fetch_likes_page(
         .map_err(|_| Error::Unavailable)?
 }
 
-async fn fetch_likes_page_async(
+fn collection_headers() -> HeaderMap {
+    let media = HeaderValue::from_static("application/vnd.collection-v2.spotify.proto");
+    let mut headers = HeaderMap::new();
+    headers.insert(CONTENT_TYPE, media.clone());
+    headers.insert(ACCEPT, media);
+    headers
+}
+
+async fn collection_page(
     session: &librespot_core::Session,
     page_token: &str,
-) -> Result<LikePage, Error> {
-    let username = session.username();
-    let body = encode_page_request(&username, "collection", page_token, COLLECTION_PAGE_LIMIT)?;
-    let mut headers = HeaderMap::new();
-    headers.insert(
-        CONTENT_TYPE,
-        HeaderValue::from_static("application/x-protobuf"),
-    );
-    headers.insert(ACCEPT, HeaderValue::from_static("application/x-protobuf"));
-
+) -> Result<CollectionPage, Error> {
+    let body = encode_page_request(
+        &session.username(),
+        "collection",
+        page_token,
+        COLLECTION_PAGE_LIMIT,
+    )?;
     let raw = tokio::time::timeout(
         Duration::from_secs(20),
         session.spclient().request(
             &Method::POST,
             "/collection/v2/paging",
-            Some(headers),
+            Some(collection_headers()),
             Some(&body),
         ),
     )
@@ -283,8 +288,31 @@ async fn fetch_likes_page_async(
     .map_err(|_| Error::Unavailable)?
     .map_err(|err| map_session_error(&err))?;
 
-    let page = decode_page_response(&raw)?;
-    let ordered = extract_collection_track_uris(&page.items)?;
+    decode_page_response(&raw)
+}
+
+async fn fetch_likes_page_async(
+    session: &librespot_core::Session,
+    page_token: &str,
+) -> Result<LikePage, Error> {
+    // The collection also contains episodes and tombstones. A page of those
+    // alone is not the end of the music library. Follow only fresh cursors.
+    let mut token = page_token.to_owned();
+    let mut seen = HashSet::new();
+    let (ordered, next_token) = loop {
+        if token.len() > 4093 || !seen.insert(token.clone()) {
+            return Err(Error::InvalidResponse);
+        }
+        let page = collection_page(session, &token).await?;
+        let ordered = extract_collection_track_uris(&page.items)?;
+        if !ordered.is_empty() || page.next_page_token.is_empty() {
+            break (ordered, page.next_page_token);
+        }
+        if page.items.is_empty() || seen.len() >= 16 {
+            return Err(Error::InvalidResponse);
+        }
+        token = page.next_page_token;
+    };
     let mut resolved = HashMap::with_capacity(ordered.len());
 
     for chunk in ordered.chunks(METADATA_BATCH_SIZE) {
@@ -340,7 +368,7 @@ async fn fetch_likes_page_async(
     }
 
     let tracks = complete_tracks(ordered, resolved)?;
-    let next = (!page.next_page_token.is_empty()).then(|| format!("sp:{}", page.next_page_token));
+    let next = (!next_token.is_empty()).then(|| format!("sp:{next_token}"));
 
     Ok(LikePage {
         tracks,
@@ -407,6 +435,16 @@ pub(super) fn fetch_track(client_id: &str, access: &str, track_id: &str) -> Resu
 mod tests {
     use super::*;
     use librespot_protocol::metadata::{Album, Artist, ExternalId, ImageGroup};
+
+    #[test]
+    fn collection_negotiates_its_own_protobuf_media_type() {
+        let headers = collection_headers();
+        assert_eq!(
+            headers[CONTENT_TYPE],
+            "application/vnd.collection-v2.spotify.proto"
+        );
+        assert_eq!(headers[ACCEPT], headers[CONTENT_TYPE]);
+    }
 
     #[test]
     fn encodes_page_request_and_decodes_page_response_with_unknown_fields() {

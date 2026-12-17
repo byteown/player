@@ -92,6 +92,7 @@ impl<P: Api> BrowserClient<P> {
         self.session.as_ref().ok_or(Error::AuthorizationRequired)
     }
 
+    #[cfg(feature = "spotify-playback")]
     pub(crate) fn access_token(&mut self) -> Result<String, Error> {
         if self.session()?.expires_at <= now().saturating_add(30) {
             self.refresh()?;
