@@ -15,7 +15,9 @@ const glyphs = {
   menu:"M5 12h.2M12 12h.2M19 12h.2",
   volume:"M3 9H7L12 5V19L7 15H3ZM16 8Q20 12 16 16M19 5Q25 12 19 19",
   mute:"M3 9H7L12 5V19L7 15H3ZM16 9L22 15M22 9L16 15",
-  refresh:"M20 6V11H15M4 18V13H9M20 11A8 8 0 0 0 5 8M4 13A8 8 0 0 0 19 16"
+  refresh:"M20 6V11H15M4 18V13H9M20 11A8 8 0 0 0 5 8M4 13A8 8 0 0 0 19 16",
+  shuffle:"M16 3h5v5M4 20L21 3M21 16v5h-5M15 15l6 6M4 4l5 5",
+  repeat:"M17 1l4 4-4 4M3 11V9a4 4 0 0 1 4-4h14M7 23l-4-4 4-4M21 13v2a4 4 0 0 1-4 4H3"
 };
 function icon(name) {
   const ns = "http://www.w3.org/2000/svg";
@@ -43,8 +45,16 @@ function trackOptions(track, row) {
   $("options-title").textContent = track.title;
   const visibility = $("visibility");
   visibility.hidden = guestMode || !row.sources.some(t=>t.imported);
-  visibility.textContent = row.hidden ? "Вернуть в библиотеку" : "Скрыть на этом устройстве";
+  visibility.textContent = row.hidden ? "Вернуть в коллекцию" : "Скрыть на этом устройстве";
   visibility.onclick = ()=>{ dialog.close(); void toggleHidden(row); };
+  const removeBtn = $("remove-track");
+  if (removeBtn) {
+    removeBtn.hidden = !(track.own && !track.imported);
+    removeBtn.onclick = ()=>{
+      dialog.close();
+      void change("remove_track",{service:track.service,trackId:track.track_id},"library-message");
+    };
+  }
   $("insert-next").onclick = ()=>{ dialog.close(); enqueue(row,track,true); };
   dialog.showModal();
 }
@@ -112,6 +122,27 @@ function showPlayingCover(image, track) {
   }).catch(()=>{});
 }
 
+function syncTransportModes() {
+  const shuffleBtn = $("player-shuffle");
+  const repeatBtn = $("player-repeat");
+  if (!shuffleBtn || !repeatBtn) return;
+  const disabled = Boolean(flow);
+  shuffleBtn.disabled = disabled;
+  repeatBtn.disabled = disabled;
+  const shuffleOn = Boolean(queue.shuffle);
+  shuffleBtn.setAttribute("aria-pressed", String(shuffleOn));
+  const shuffleLabel = shuffleOn ? "Случайный порядок включён" : "Случайный порядок";
+  shuffleBtn.title = shuffleLabel;
+  shuffleBtn.setAttribute("aria-label", shuffleLabel);
+
+  const repeatMode = queue.repeat || "off";
+  repeatBtn.dataset.repeat = repeatMode;
+  repeatBtn.setAttribute("aria-pressed", String(repeatMode !== "off"));
+  const repeatLabel = { off: "Без повтора", all: "Повтор списка", one: "Повтор трека" }[repeatMode] || "Без повтора";
+  repeatBtn.title = repeatLabel;
+  repeatBtn.setAttribute("aria-label", repeatLabel);
+}
+
 function updatePanel() {
   const snapshot = localPlayback;
   if (snapshot?.title && Number.isFinite(snapshot.volume) && snapshot.volume > 0) {
@@ -121,15 +152,9 @@ function updatePanel() {
   const cover = $("playing-cover");
   showPlayingCover(cover,track);
   localText($("playing-artist"),track?.artist || "");
-  const like = $("playing-like");
-  like.hidden = !track || guestMode || track.service === "local" || Boolean(flow);
-  if (!like.hidden) {
-    like.setAttribute("aria-pressed",String(Boolean(track.own)));
-    like.title = track.own ? "Снять лайк Player" : "Поставить лайк Player";
-    like.setAttribute("aria-label",like.title);
-  }
   $("local-close").hidden = !snapshot?.title && !snapshot?.message;
   $("panel-queue").hidden = !library;
+  syncTransportModes();
   const muteButton = $("local-mute");
   if (muteButton) {
     const vol = Number.isFinite(queueVolume) ? queueVolume : snapshot?.volume;
@@ -140,6 +165,7 @@ function updatePanel() {
     muteButton.setAttribute("aria-label", muteLabel);
     muteButton.title = muteLabel;
   }
+  const deck = typeof activeDeck !== "undefined" ? activeDeck : queue;
   if (!snapshot?.title) {
     localText($("local-title"),"Ничего не играет");
     localToggle.title = "Воспроизвести";
@@ -147,8 +173,9 @@ function updatePanel() {
     localToggle.disabled = !library || (!queue.items.length && !library.tracks.length && !library.recordings.length);
   } else if (queueRun && !flow && !snapshot.message && ["playing","paused"].includes(snapshot.state)) {
     const source = providers[snapshot.source] || "Файл";
-    const mode = queue.shuffle ? "Вперемешку" : "Очередь";
-    localText($("local-status"),source+" · "+mode+" "+(queue.index+1)+"/"+queue.order.length);
+    const mode = deck.shuffle ? "Вперемешку"
+      : (typeof libraryPlayback !== "undefined" && deck === libraryPlayback ? "Коллекция" : "Очередь");
+    localText($("local-status"),source+" · "+mode+" "+(deck.index+1)+"/"+deck.order.length);
   }
   syncTrackRowsPlayback();
 }
@@ -161,10 +188,11 @@ function toggleMute() {
 }
 function togglePanel() {
   if (localToggle.disabled) return;
+  const deck = typeof activeDeck !== "undefined" ? activeDeck : queue;
   if (!localPlayback?.title) {
-    if (queue.items.length) startEntry(queue.current || queue.order[0]);
+    if (queue.items.length) startEntry(queue.current || queue.order[0], new Set(), queue);
     else $("listen-liked").click();
-  } else if (localPlayback.finished && queue.current) startEntry(queue.current);
+  } else if (localPlayback.finished && deck.current) startEntry(deck.current, new Set(), deck);
   else void controlPlayback("toggle_pause");
 }
 
@@ -172,14 +200,10 @@ window.addEventListener("DOMContentLoaded",()=>{
   document.querySelectorAll("[data-icon]").forEach(node=>node.prepend(icon(node.dataset.icon)));
   $("panel-queue").addEventListener("click",()=>$("open-queue").click());
   $("local-mute")?.addEventListener("click",toggleMute);
+  $("player-shuffle")?.addEventListener("click",()=>{ if (typeof toggleShuffle === "function") toggleShuffle(); });
+  $("player-repeat")?.addEventListener("click",()=>{ if (typeof cycleRepeat === "function") cycleRepeat(); });
   $("nav-connections").addEventListener("click",()=>$("open-connections").click());
-  $("playing-like").addEventListener("click",()=>{
-    const track = playingTrack();
-    if (!track || !library || guestMode) return;
-    const {service,track_id,title,artist} = track;
-    if (track.own) void change("remove_track",{service,trackId:track_id},"library-message");
-    else void change("like_source",{track:{service,track_id,title,artist}},"library-message");
-  });
+  syncTransportModes();
 });
 
 let savedVolume = 1;

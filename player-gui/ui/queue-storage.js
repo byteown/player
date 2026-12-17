@@ -27,6 +27,7 @@ async function restoreQueue(login) {
     if (owner !== queueOwner) return;
     if (saved && !queue.items.length) {
       queue.restore(saved);
+      if (typeof syncDeckModes === "function") syncDeckModes();
       resumeEntry = queue.current;
       resumePosition = queuePosition = saved.position;
       queueVolume = saved.volume;

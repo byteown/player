@@ -13,7 +13,7 @@ function endFlow(session) {
   void controlPlayback("close");
   message("library-message", anyFailure
     ? "Нет доступных рекомендаций. Проверь подключение Яндекс Музыки."
-    : "Подходящие новые записи закончились. Добавь ещё лайки или начни новый поток.");
+    : "Подходящие новые записи закончились. Добавь ещё треки или начни новый поток.");
 }
 
 async function prefetch(session) {
@@ -95,12 +95,10 @@ function react(action) {
 $("listen-liked").addEventListener("click",()=>{
   if (!library || choosingAudio) return;
   const rows = visibleRows(currentRows(library),"all","",library.settings?.sort ?? "newest");
-  if (!rows.length) return message("library-message","Добавь несколько треков в «Лайкнутые».");
+  if (!rows.length) return message("library-message","Добавь несколько треков в «Коллекцию».");
   stopFlow();
-  queue.clear();
-  for (const row of rows) queue.add(queueSources(row,row.track));
   message("library-message");
-  startEntry(queue.order[0]);
+  playLibraryTrack(rows, rows[0], rows[0].track);
 });
 
 $("start-flow").addEventListener("click",()=>{
@@ -108,9 +106,9 @@ $("start-flow").addEventListener("click",()=>{
   if (guestMode) return message("library-message","Войди в Player и подключи музыкальный сервис.");
   const model = new DiscoveryFlow(currentRows(library),$("flow-mode").value,embeddedProviders);
   if (!model.seeds.length) return message("library-message",
-    "Для потока нужны лайки с исполнителями из Яндекс Музыки и доступный встроенный плеер.");
+    "Для потока нужны треки с исполнителями из Яндекс Музыки и доступный встроенный плеер.");
   message("library-message");
-  if (queue.active && queueRun) {
+  if (activeDeck === queue && queue.active && queueRun) {
     resumeEntry = queue.current;
     resumePosition = queuePosition;
   }

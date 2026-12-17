@@ -94,7 +94,7 @@ async function toggleHidden(row) {
   try {
     library.hidden = await invoke("set_hidden", {sources, hidden:!row.hidden});
     render();
-    message("library-message", row.hidden ? "Запись возвращена в «Лайкнутые»."
+    message("library-message", row.hidden ? "Запись возвращена в «Коллекцию»."
       : "Запись скрыта на этом устройстве. Вернуть её можно в разделе «Скрытые».");
   } catch (error) {
     actionError(error,"library-message");
@@ -154,6 +154,18 @@ function bindCover(image, track, lazy = true) {
   coverObserver.observe(image);
 }
 
+const yandexPrefetchedAt = new Map();
+function maybePrefetchYandex(track) {
+  if (!track || track.service !== "yandex_music" || guestMode || !embeddedProviders.has("yandex_music")
+      || typeof invoke !== "function") return;
+  const now = Date.now();
+  const prev = yandexPrefetchedAt.get(track.track_id) ?? 0;
+  if (now - prev < 30_000) return;
+  yandexPrefetchedAt.set(track.track_id, now);
+  if (yandexPrefetchedAt.size > 64) yandexPrefetchedAt.delete(yandexPrefetchedAt.keys().next().value);
+  void invoke("prefetch_yandex", { trackId: track.track_id }).catch(() => {});
+}
+
 function trackRow() {
   const tr = document.createElement("tr");
   const details = tr.insertCell();
@@ -161,7 +173,18 @@ function trackRow() {
   const action = tr.insertCell();
   provider.className = "provider";
   action.className = "track-actions";
-  let row, track, embedded;
+  let row, track, embedded, prefetchTimer;
+
+  const schedulePrefetch = () => {
+    clearTimeout(prefetchTimer);
+    if (!embedded || track?.service !== "yandex_music" || guestMode) return;
+    prefetchTimer = setTimeout(() => maybePrefetchYandex(track), 120);
+  };
+  const cancelPrefetch = () => clearTimeout(prefetchTimer);
+  tr.addEventListener("pointerenter", schedulePrefetch);
+  tr.addEventListener("focusin", schedulePrefetch);
+  tr.addEventListener("pointerleave", cancelPrefetch);
+  tr.addEventListener("focusout", cancelPrefetch);
 
   function button(style, onClick, glyph) {
     const element = document.createElement("button");
@@ -185,7 +208,11 @@ function trackRow() {
           && !localPlayback?.finished
           && (localPlayback?.state === "playing" || localPlayback?.state === "paused");
         if (canToggle) void controlPlayback("toggle_pause");
-        else startEntry(queue.add(queueSources(row,track),true));
+        else {
+          const query = $("search").value.trim().toLocaleLowerCase("ru");
+          const rows = visibleRows(currentRows(library), service, query, library.settings?.sort ?? "newest");
+          playLibraryTrack(rows, row, track);
+        }
       } else {
         await invoke("open_track", {service:track.service,trackId:track.track_id});
       }
@@ -213,19 +240,12 @@ function trackRow() {
   info.className = "track-details";
   info.append(coverButton,text);
   details.append(info);
-  const note = document.createElement("span");
-  note.className = "like-origin";
   const nameNode = document.createTextNode("");
-  provider.append(nameNode,note);
+  provider.append(nameNode);
 
-  const like = button("plain like", () => {
-    const {service,track_id,title,artist} = track;
-    if (track.own) change("remove_track",{service,trackId:track_id},"library-message");
-    else change("like_source",{track:{service,track_id,title,artist}},"library-message");
-  },"heart");
   const enqueueButton = button("plain enqueue", () => enqueue(row,track,false),"queue");
   const more = button("plain more-actions",()=>trackOptions(track,row),"menu");
-  action.append(like,enqueueButton,more);
+  action.append(enqueueButton,more);
 
   function show(selected) {
     track = selected;
@@ -246,14 +266,10 @@ function trackRow() {
       line.hidden = !value;
     }
     bindCover(image,track);
-    const origin = [track.own && "Player", track.imported && name].filter(Boolean).join(", ");
-    localText(note,"Лайк · " + origin);
     if (row.sources.length === 1) {
-      if (!nameNode.parentNode) provider.replaceChildren(nameNode,note);
+      if (!nameNode.parentNode) provider.replaceChildren(nameNode);
       nameNode.data = name;
     }
-    label(like,(track.own ? "Снять лайк Player" : "Поставить лайк Player") + " · " + track.title);
-    like.setAttribute("aria-pressed",String(track.own));
     label(enqueueButton,"В конец очереди · " + track.title);
     label(more,"Действия · " + track.title);
     if (typeof syncRowPlayback === "function") syncRowPlayback(tr);
@@ -266,7 +282,7 @@ function trackRow() {
       select.setAttribute("aria-label", "Источник для «" + row.track.title + "»");
       row.sources.forEach((source, i) => select.add(new Option(providers[source.service], String(i),false,source === row.track)));
       select.addEventListener("change", () => show(row.sources[select.selectedIndex]));
-      provider.replaceChildren(select,note);
+      provider.replaceChildren(select);
     }
     show(row.track);
   };

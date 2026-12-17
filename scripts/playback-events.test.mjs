@@ -148,3 +148,56 @@ test("queue preserves specific playback error instead of overwriting with no-sou
   const libMessages=messages.filter(m=>m.id==="library-message"&&m.text);
   assert.equal(libMessages.at(-1)?.text,"Подключи аккаунт Яндекс Музыки в настройках Player.");
 });
+
+test("recent volume adjustment ignores stale status poll snap-back",async()=>{
+  const noop=()=>{};
+  const elements={
+    "local-seek":{min:0,max:1,value:0,style:{setProperty:noop},addEventListener:noop,matches:()=>false},
+    "local-volume":{min:0,max:1,value:0.8,valueAsNumber:0.8,style:{setProperty:noop},addEventListener:noop,matches:()=>false},
+    "local-toggle":{addEventListener:noop,setAttribute:noop,querySelector:()=>null,dataset:{}},
+    "local-prev":{addEventListener:noop},
+    "local-next":{addEventListener:noop},
+    "local-close":{addEventListener:noop},
+    "local-player":{hidden:false},
+    "local-message":{textContent:""},
+    "local-title":{textContent:""},
+    "local-status":{textContent:""},
+    "local-elapsed":{textContent:"0:00"},
+    "local-duration":{textContent:"0:00"}
+  };
+  let statusCalls=0;
+  const context={
+    window:{__TAURI__:{core:{Channel:class {constructor(){}}}},addEventListener:noop},
+    document:{hidden:false,querySelectorAll:()=>[]},
+    $:id=>elements[id],
+    providers:{yandex_music:"Яндекс Музыка"},
+    library:{tracks:[]},
+    queue:{active:false,neighbor:()=>null},
+    queueEvent:noop,
+    queueOwner:{login:"tester"},
+    queueVolume:0.8,
+    savedVolume:0.8,
+    flow:null,
+    scheduleQueueSave:noop,
+    updatePanel:noop,
+    setButtonIcon:noop,
+    message:noop,
+    publishMedia:noop,
+    togglePanel:noop,
+    setInterval:noop,
+    invoke:async(command)=>{
+      if(command==="subscribe_playback") return;
+      if(command==="playback") {
+        statusCalls++;
+        return {title:"Track",source:"yandex_music",state:"playing",volume:statusCalls===1?0.8:0.8,paused:false,finished:false};
+      }
+    }
+  };
+  runInNewContext(readFileSync(new URL("../player-gui/ui/playback.js",import.meta.url),"utf8"),context);
+  await new Promise(setImmediate);
+  await context.controlPlayback("volume",{value:0.25});
+  assert.equal(context.queueVolume,0.25);
+  await context.refreshPlayback();
+  assert.equal(context.queueVolume,0.25);
+  assert.equal(elements["local-volume"].value,0.25);
+});

@@ -169,7 +169,7 @@ function status(text, offline = false) {
 function showSignin(text = "", createAccount = false, fromGuest = false) {
   if (flow) { stopFlow(); void controlPlayback("close"); }
   detachQueue();
-  clearQueue();
+  resetAllDecks();
   clearRows();
   library = null;
   guestMode = false;
@@ -198,8 +198,8 @@ function setRegistration(enabled) {
   $("signin").toggleAttribute("data-registration", enabled);
   $("auth-title").textContent = enabled ? "Создание аккаунта" : "Вход в Player";
   $("auth-description").textContent = enabled
-    ? "Создай аккаунт, чтобы сохранять и синхронизировать «Лайкнутые»."
-    : "Войди, чтобы открыть свой плейлист «Лайкнутые».";
+    ? "Создай аккаунт, чтобы сохранять и синхронизировать «Коллекцию»."
+    : "Войди, чтобы открыть свою «Коллекцию».";
   $("submit-auth").textContent = enabled ? "Зарегистрироваться" : "Войти";
   $("toggle-auth").textContent = enabled ? "Уже есть аккаунт? Войти" : "Создать аккаунт";
   $("login-hint").hidden = !enabled;
@@ -222,7 +222,7 @@ function setRegistration(enabled) {
 function showLibrary(login, newLibrary, local = false) {
   if (flow) { stopFlow(); void controlPlayback("close"); }
   detachQueue();
-  clearQueue();
+  resetAllDecks();
   clearRows();
   library = null;
   guestMode = local;
@@ -267,11 +267,10 @@ function render() {
   const filtered = visibleRows(rowsByRecording, service, query, library.settings?.sort ?? "newest");
   const count = rowsByRecording.filter(row => !row.hidden).length;
   $("filter-hidden").hidden = guestMode;
-  $("filter-own").hidden = guestMode;
   $("track-count").textContent = `${numberFormat.format(count)} ${trackWords[pluralRules.select(count)]}`;
   $("results").hidden = filtered.length === 0;
   $("empty").hidden = filtered.length !== 0;
-  $("empty-title").textContent = count ? "Ничего не найдено" : "Пока нет лайкнутых треков";
+  $("empty-title").textContent = count ? "Ничего не найдено" : "Пока нет треков в коллекции";
   if (service === "hidden" && !query) {
     $("empty-title").textContent = "Нет скрытых записей";
     $("empty-copy").textContent = "Здесь появятся записи, скрытые на этом устройстве.";

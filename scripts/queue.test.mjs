@@ -56,7 +56,7 @@ function controller() {
     queueMicrotask,setTimeout
   };
   const app=runInNewContext(readFileSync(new URL("../player-gui/ui/queue.js",import.meta.url),"utf8")+
-    "\n;({queue,startEntry,queueEvent,clearQueue})",context);
+    "\n;({queue,libraryPlayback,startEntry,playLibraryTrack,toggleShuffle,cycleRepeat,queueEvent,clearQueue,getActiveDeck:()=>activeDeck})",context);
   return {...app,starts,messages};
 }
 const tick=()=>new Promise(resolve=>setTimeout(resolve,10));
@@ -110,4 +110,34 @@ test("queue roundtrip preserves shuffle, cursor and duplicates without exposing 
  restored.restore(data);
  assert.equal(restored.neighbor(1).sources[0].service,"spotify");
  assert.deepEqual(restored.snapshot(24,0.3),data);
+});
+
+test("playLibraryTrack plays collection without mutating manual queue and syncs shuffle/repeat",async()=>{
+  const {queue,libraryPlayback,playLibraryTrack,toggleShuffle,cycleRepeat,queueEvent,clearQueue,starts,getActiveDeck}=controller();
+  const qEntry=queue.add([{service:"spotify",track_id:"q1",title:"Queued"}]);
+  const rowA={track:{service:"yandex_music",track_id:"a1",title:"A"},sources:[{service:"yandex_music",track_id:"a1",title:"A"}]};
+  const rowB={track:{service:"spotify",track_id:"b1",title:"B"},sources:[{service:"spotify",track_id:"b1",title:"B"}]};
+
+  playLibraryTrack([rowA,rowB],rowB,rowB.track);
+  assert.equal(getActiveDeck(),libraryPlayback);
+  assert.equal(queue.order.length,1);
+  assert.equal(queue.order[0],qEntry);
+  assert.equal(queue.active,false);
+  assert.deepEqual(starts,["spotify"]);
+
+  toggleShuffle();
+  cycleRepeat();
+  assert.equal(queue.shuffle,true);
+  assert.equal(libraryPlayback.shuffle,true);
+  assert.equal(queue.repeat,"all");
+  assert.equal(libraryPlayback.repeat,"all");
+
+  queueEvent({state:"finished"});
+  await tick();
+  assert.deepEqual(starts,["spotify","yandex_music"]);
+
+  clearQueue();
+  assert.equal(queue.order.length,0);
+  assert.equal(getActiveDeck(),libraryPlayback);
+  assert.equal(libraryPlayback.active,true);
 });

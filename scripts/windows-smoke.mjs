@@ -135,14 +135,14 @@ try {
   await waitFor(()=>evaluate("!busy && document.querySelector('#tracks select')?.options.length===2"));
   assert.match(await evaluate("document.querySelector('#tracks tr').textContent"),/Nightfall · 3:02/);
   await evaluate("(()=>{ const sel=document.querySelector('#tracks select');sel.selectedIndex=1;sel.dispatchEvent(new Event('change'));return true; })()");
-  assert.match(await evaluate("document.querySelector('#tracks .like-origin').textContent"),/Яндекс/);
-  await click("#tracks .like");
-  await waitFor(()=>evaluate("!busy && library.tracks.length===1"));
-  await click("#filter-own");
-  await waitFor(()=>evaluate("document.querySelectorAll('#tracks .song').length===1"));
-  await click("#tracks .like");
-  await waitFor(()=>evaluate("!busy && library.tracks.length===0"));
-  await click('[data-service="all"]');
+  assert.equal(await evaluate("document.querySelector('#tracks tr').dataset.sourceKey"),"yandex_music/12345");
+  await click("#show-add");
+  await evaluate("(()=>{const f=document.querySelector('#add-form');f.elements.link.value='https://open.spotify.com/track/abcdef0123456789012347';f.elements.title.value='Manual';f.elements.artist.value='Maker';f.requestSubmit();return true;})()");
+  await waitFor(()=>evaluate("!busy && library.tracks.length===1 && document.querySelectorAll('#tracks .song').length===3"));
+  await evaluate("(()=>{const rows=[...document.querySelectorAll('#tracks tr')];rows.find(r=>r.dataset.trackTitle==='Manual').querySelector('.more-actions').click();return true;})()");
+  assert.equal(await evaluate("document.querySelector('#remove-track').hidden"),false);
+  await click("#remove-track");
+  await waitFor(()=>evaluate("!busy && library.tracks.length===0 && document.querySelectorAll('#tracks .song').length===2"));
   assert.equal(await evaluate("document.querySelector('#tracks select').options.length"),2);
   await click("#tracks .more-actions"); await click("#visibility");
   await waitFor(()=>evaluate("!busy && document.querySelectorAll('#tracks .song').length===1"));
@@ -175,7 +175,8 @@ try {
     assert.equal(await evaluate("document.querySelectorAll('#tracks .song').length"),2);
     await capture("offline");
     if (process.argv.includes("--restart")) {
-      await click("#tracks .like");
+      await click("#show-add");
+      await evaluate("(()=>{const f=document.querySelector('#add-form');f.elements.link.value='https://open.spotify.com/track/abcdef0123456789012348';f.elements.title.value='Offline';f.elements.artist.value='Maker';f.requestSubmit();return true;})()");
       await waitFor(()=>evaluate("!busy && library.pending===1 && library.tracks.length===1"));
       await restartClient();
       await waitFor(()=>evaluate("!busy && library?.offline && library.pending===1 && queueOwner?.ready"));
@@ -189,7 +190,8 @@ try {
       const confirmed=await (await fetch(origin+"/v2/likes",{headers:{authorization:"Bearer "+token}})).json();
       assert.equal(confirmed.entries.filter(row=>row.own).length,1);
       assert.equal(await evaluate("library.pending"),0);
-      await click("#tracks .like");
+      await evaluate("(()=>{const rows=[...document.querySelectorAll('#tracks tr')];rows.find(r=>r.dataset.trackTitle==='Offline').querySelector('.more-actions').click();return true;})()");
+      await click("#remove-track");
       await waitFor(()=>evaluate("!busy && library.pending===0 && library.tracks.length===0"));
       console.log("Offline like restored after restart and confirmed by server");
     }
@@ -259,10 +261,20 @@ try {
     assert.equal(await evaluate("queue.order.length"),1);
     assert.equal(await evaluate("queue.order[0].sources[0].title"),"Amber");
     await click("#listen-liked");
-    await waitFor(()=>evaluate("queue.order.length===2 && !queue.active"));
+    await waitFor(()=>evaluate("libraryPlayback.order.length===2 && queue.order.length===1 && !queue.active"));
     assert.equal(await evaluate("queue.repeat"),"off");
     assert.equal(await evaluate("flow"),null);
-    console.log("Independent queue and empty flow verified");
+    await click("#player-shuffle");
+    await click("#player-repeat");
+    assert.equal(await evaluate("queue.shuffle && libraryPlayback.shuffle"),true);
+    assert.equal(await evaluate("queue.repeat==='all' && libraryPlayback.repeat==='all'"),true);
+    assert.equal(await evaluate("document.querySelector('#player-repeat').dataset.repeat"),"all");
+    await click("#player-repeat");
+    assert.equal(await evaluate("document.querySelector('#player-repeat').dataset.repeat"),"one");
+    await click("#player-repeat");
+    await click("#player-shuffle");
+    assert.equal(await evaluate("!queue.shuffle && !libraryPlayback.shuffle && queue.repeat==='off'"),true);
+    console.log("Independent queue, transport modes, and empty flow verified");
   }
   let playFixture;
   if (process.argv.includes("--queue") || process.argv.includes("--soak") || process.argv.includes("--wav")) {

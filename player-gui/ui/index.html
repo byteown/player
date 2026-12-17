@@ -23,7 +23,7 @@
     <div class="signin-card">
       <div class="brand"><span class="brand-mark" aria-hidden="true"></span>Player</div>
       <h1 id="auth-title">Вход в Player</h1>
-      <p id="auth-description" class="muted">Войди, чтобы открыть свой плейлист «Лайкнутые».</p>
+      <p id="auth-description" class="muted">Войди, чтобы открыть свою «Коллекцию».</p>
       <form id="signin-form">
         <label>Логин
           <input name="login" autocomplete="username" autocapitalize="none" spellcheck="false" required maxlength="64">
@@ -64,7 +64,7 @@
     <aside class="sidebar">
       <div class="brand"><span class="brand-mark" aria-hidden="true"></span>Player</div>
       <nav aria-label="Библиотека">
-        <span class="nav-item" data-icon="heart" aria-current="page">Лайкнутые</span>
+        <span class="nav-item" data-icon="heart" aria-current="page">Коллекция</span>
         <button id="open-queue" class="plain" data-icon="queue" aria-label="Очередь" title="Очередь" type="button"><span class="nav-text">Очередь</span><span id="queue-size">0</span></button>
         <button class="plain open-audio" data-icon="file" aria-label="Открыть файлы" title="Открыть файлы" type="button"><span class="nav-text">Файлы</span></button>
         <button id="nav-connections" class="plain" data-icon="plug" aria-label="Подключения" title="Подключения" type="button"><span class="nav-text">Подключения</span></button>
@@ -89,15 +89,15 @@
         <div class="summary">
           <div class="cover" aria-hidden="true"><span>♥</span></div>
           <div>
-            <h1 id="playlist-title">Лайкнутые</h1>
+            <h1 id="playlist-title">Коллекция</h1>
             <p id="track-count" class="muted"></p>
           </div>
           <button id="show-add" class="secondary" data-icon="add" title="Добавить трек" aria-label="Добавить трек" type="button"><span class="add-label">Добавить трек</span></button>
         </div>
 
         <div class="listening-modes">
-          <button id="listen-liked" data-icon="play" class="primary" type="button">Слушать лайкнутые</button>
-          <button id="start-flow" data-icon="wave" class="secondary" type="button">Поток по лайкнутым</button>
+          <button id="listen-liked" data-icon="play" class="primary" type="button">Слушать коллекцию</button>
+          <button id="start-flow" data-icon="wave" class="secondary" type="button">Поток по коллекции</button>
           <label class="library-sort">
             <span class="visually-hidden">Подбор музыки в потоке</span>
             <select id="flow-mode">
@@ -125,7 +125,6 @@
           </label>
           <div id="providers" class="providers" aria-label="Фильтр по сервису">
             <button type="button" class="filter" data-service="all" aria-pressed="true">Все</button>
-            <button id="filter-own" type="button" class="filter" data-service="own" aria-pressed="false">Лайки Player</button>
             <button id="filter-hidden" type="button" class="filter" data-service="hidden" aria-pressed="false">Скрытые</button>
             <button type="button" class="filter" data-service="spotify" aria-pressed="false">Spotify</button>
             <button type="button" class="filter" data-service="yandex_music" aria-pressed="false">Яндекс Музыка</button>
@@ -155,6 +154,7 @@
     </form>
     <button id="insert-next" class="plain option" type="button">Воспроизвести следующим</button>
     <button id="visibility" class="plain option" type="button">Скрыть на этом устройстве</button>
+    <button id="remove-track" class="plain option" type="button" hidden>Удалить из коллекции</button>
   </dialog>
 
   <dialog id="queue-dialog" aria-labelledby="queue-title">
@@ -182,7 +182,7 @@
     <header class="dialog-header">
       <h2 id="guest-title">Пользоваться без аккаунта</h2>
     </header>
-    <p id="guest-description" class="dialog-copy">«Лайкнутые» будут храниться только на этом устройстве. Синхронизация между устройствами в гостевом режиме недоступна.</p>
+    <p id="guest-description" class="dialog-copy">«Коллекция» будет храниться только на этом устройстве. Синхронизация между устройствами в гостевом режиме недоступна.</p>
     <p id="guest-error" class="form-message" role="alert" hidden></p>
     <form class="dialog-actions" method="dialog">
       <button class="secondary" value="cancel">Отмена</button>
@@ -196,7 +196,7 @@
       <button class="plain" aria-label="Закрыть">×</button>
     </form>
     <p id="settings-account" class="settings-account"></p>
-    <p id="settings-local-note" class="dialog-copy" hidden>Твои гостевые лайки останутся в библиотеке на этом устройстве.</p>
+    <p id="settings-local-note" class="dialog-copy" hidden>Твои гостевые треки останутся в коллекции на этом устройстве.</p>
     <section id="settings-server" class="server-settings">
       <h3>Сервер синхронизации</h3>
       <p id="settings-server-label" class="dialog-copy"></p>
@@ -309,14 +309,14 @@
       <label>Название<input name="title" required maxlength="250"></label>
       <label>Исполнитель<input name="artist" maxlength="250"></label>
       <p id="add-error" class="form-message" role="alert" hidden></p>
-      <button class="primary" type="submit">Добавить в «Лайкнутые»</button>
+      <button class="primary" type="submit">Добавить в «Коллекцию»</button>
     </form>
   </dialog>
 
   <section id="local-player" class="local-player" aria-label="Плеер" hidden>
     <div id="flow-feedback" hidden>
-      <span>Поток по лайкнутым</span>
-      <button id="flow-like" type="button" class="filter">Нравится</button>
+      <span>Поток по коллекции</span>
+      <button id="flow-like" type="button" class="filter">В коллекцию</button>
       <button id="flow-less" type="button" class="filter">Меньше такого</button>
     </div>
     <div class="local-layout">
@@ -329,13 +329,14 @@
             <span id="local-status" class="muted"></span>
           </div>
         </div>
-        <button type="button" class="plain like" data-icon="heart" id="playing-like" aria-label="Лайк Player" hidden></button>
       </div>
       <div class="player-center">
         <div class="transport">
+          <button id="player-shuffle" class="plain mode-toggle" type="button" aria-pressed="false" data-icon="shuffle" aria-label="Случайный порядок" title="Случайный порядок"></button>
           <button id="local-prev" class="plain" type="button" aria-label="Предыдущий трек" title="Предыдущий трек" data-icon="prev"></button>
           <button id="local-toggle" class="primary" type="button" aria-label="Воспроизвести" title="Воспроизвести" data-icon="play"></button>
           <button id="local-next" class="plain" type="button" aria-label="Следующий трек" title="Следующий трек" data-icon="next"></button>
+          <button id="player-repeat" class="plain mode-toggle" type="button" aria-pressed="false" data-repeat="off" data-icon="repeat" aria-label="Без повтора" title="Без повтора"></button>
         </div>
         <div class="timeline">
           <span id="local-elapsed">0:00</span>
