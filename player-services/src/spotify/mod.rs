@@ -1,5 +1,7 @@
 #[cfg(feature = "spotify-playback")]
 mod playback;
+#[cfg(feature = "spotify-playback")]
+mod spclient_catalog;
 #[cfg(test)]
 mod tests;
 
@@ -177,6 +179,32 @@ impl Spotify {
             vault,
         )
     }
+
+    #[cfg(feature = "spotify-playback")]
+    fn likes_page_spclient(&mut self, page_token: Option<&str>) -> Result<LikePage, Error> {
+        let access = self.access_token()?;
+        match spclient_catalog::fetch_likes_page(&self.client_id, &access, page_token) {
+            Err(Error::AuthorizationRequired) => {
+                self.refresh()?;
+                let access = self.access_token()?;
+                spclient_catalog::fetch_likes_page(&self.client_id, &access, page_token)
+            }
+            other => other,
+        }
+    }
+
+    #[cfg(feature = "spotify-playback")]
+    fn track_spclient(&mut self, track_id: &str) -> Result<Track, Error> {
+        let access = self.access_token()?;
+        match spclient_catalog::fetch_track(&self.client_id, &access, track_id) {
+            Err(Error::AuthorizationRequired) => {
+                self.refresh()?;
+                let access = self.access_token()?;
+                spclient_catalog::fetch_track(&self.client_id, &access, track_id)
+            }
+            other => other,
+        }
+    }
 }
 impl Catalog for Spotify {
     fn service(&self) -> Service {
@@ -197,6 +225,15 @@ impl Catalog for Spotify {
     }
 
     fn likes_page(&mut self, cursor: Option<&str>) -> Result<LikePage, Error> {
+        #[cfg(feature = "spotify-playback")]
+        {
+            if let Some(page_token) = cursor.and_then(|c| c.strip_prefix("sp:")) {
+                return self.likes_page_spclient(Some(page_token));
+            }
+            if cursor.is_none() && self.client_id == DEFAULT_CLIENT_ID {
+                return self.likes_page_spclient(None);
+            }
+        }
         let (offset, previous_total) = match cursor {
             Some(cursor) => {
                 let (offset, total) = cursor.split_once(':').ok_or(Error::InvalidResponse)?;
@@ -209,14 +246,19 @@ impl Catalog for Spotify {
             }
             None => (0, None),
         };
-        let page: SavedPage = self.get(
+        let page: Result<SavedPage, Error> = self.get(
             "me/tracks",
             &[
                 ("offset", &offset.to_string()),
                 ("limit", &PAGE_LIMIT.to_string()),
             ],
-        )?;
-        page.into_likes(offset, previous_total)
+        );
+        match page {
+            Ok(page) => page.into_likes(offset, previous_total),
+            #[cfg(feature = "spotify-playback")]
+            Err(Error::RateLimited { .. }) if cursor.is_none() => self.likes_page_spclient(None),
+            Err(error) => Err(error),
+        }
     }
 
     fn track(&mut self, source: &SourceId) -> Result<Track, Error> {
@@ -230,8 +272,17 @@ impl Catalog for Spotify {
         if !valid_id(track_id) {
             return Err(Error::TrackUnavailable);
         }
-        let track: SpotifyTrack = self.get(&format!("tracks/{track_id}"), &[])?;
-        track.into_track()?.ok_or(Error::TrackUnavailable)
+        #[cfg(feature = "spotify-playback")]
+        if self.client_id == DEFAULT_CLIENT_ID {
+            return self.track_spclient(track_id);
+        }
+        let track: Result<SpotifyTrack, Error> = self.get(&format!("tracks/{track_id}"), &[]);
+        match track {
+            Ok(track) => track.into_track()?.ok_or(Error::TrackUnavailable),
+            #[cfg(feature = "spotify-playback")]
+            Err(Error::RateLimited { .. }) => self.track_spclient(track_id),
+            Err(error) => Err(error),
+        }
     }
 
     fn search(&mut self, query: &str, limit: NonZeroUsize) -> Result<Vec<Track>, Error> {

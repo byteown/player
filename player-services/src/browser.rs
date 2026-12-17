@@ -92,6 +92,13 @@ impl<P: Api> BrowserClient<P> {
         self.session.as_ref().ok_or(Error::AuthorizationRequired)
     }
 
+    pub(crate) fn access_token(&mut self) -> Result<String, Error> {
+        if self.session()?.expires_at <= now().saturating_add(30) {
+            self.refresh()?;
+        }
+        Ok(self.session()?.access.clone())
+    }
+
     fn install(&mut self, session: Session) -> Result<(), Error> {
         let mut bytes = serde_json::to_vec(&session).map_err(|_| Error::InvalidResponse)?;
         self.vault

@@ -37,6 +37,35 @@ pub(crate) fn ensure_crypto_provider() {
     });
 }
 
+pub(super) async fn connect_session(client_id: &str, access: &str) -> Result<Session, Error> {
+    ensure_crypto_provider();
+    let config = SessionConfig {
+        client_id: client_id.to_owned(),
+        autoplay: Some(false),
+        ..Default::default()
+    };
+    let session = Session::new(config, None);
+    let connected = tokio::time::timeout(
+        Duration::from_secs(15),
+        session.connect(Credentials::with_access_token(access.to_owned()), false),
+    )
+    .await
+    .map_err(|_| Error::Unavailable)?;
+    if let Err(err) = connected {
+        session.shutdown();
+        return Err(map_session_error(&err));
+    }
+    Ok(session)
+}
+
+pub(super) fn map_session_error(err: &librespot_core::Error) -> Error {
+    match err.kind {
+        ErrorKind::Unauthenticated | ErrorKind::PermissionDenied => Error::AuthorizationRequired,
+        ErrorKind::ResourceExhausted => Error::RateLimited { retry_after: None },
+        _ => Error::Unavailable,
+    }
+}
+
 pub(super) fn resolve_username(client_id: &str, access: &str) -> Result<String, Error> {
     ensure_crypto_provider();
     let client_id = client_id.to_owned();
@@ -48,28 +77,8 @@ pub(super) fn resolve_username(client_id: &str, access: &str) -> Result<String, 
                 .enable_all()
                 .build()
                 .map_err(|_| Error::Unavailable)?;
-            let config = SessionConfig {
-                client_id,
-                autoplay: Some(false),
-                ..Default::default()
-            };
             runtime.block_on(async {
-                let session = Session::new(config, None);
-                let connected = tokio::time::timeout(
-                    Duration::from_secs(10),
-                    session.connect(Credentials::with_access_token(access), false),
-                )
-                .await
-                .map_err(|_| Error::Unavailable)?;
-                if let Err(err) = connected {
-                    session.shutdown();
-                    return Err(match err.kind {
-                        ErrorKind::Unauthenticated | ErrorKind::PermissionDenied => {
-                            Error::AuthorizationRequired
-                        }
-                        _ => Error::Unavailable,
-                    });
-                }
+                let session = connect_session(&client_id, &access).await?;
                 let username = session.username();
                 session.shutdown();
                 Ok(username)

@@ -7,7 +7,7 @@ license.workspace = true
 [features]
 spotify = ["dep:base64", "dep:getrandom", "dep:serde", "dep:serde_json", "dep:sha2", "dep:subtle", "dep:ureq"]
 youtube = ["dep:base64", "dep:futures-util", "dep:getrandom", "dep:serde", "dep:serde_json", "dep:sha2", "dep:subtle", "dep:tokio", "dep:ureq", "dep:ytmapi-rs"]
-spotify-playback = ["spotify", "dep:cpal", "dep:librespot-core", "dep:librespot-playback", "dep:rtrb", "dep:rustls", "dep:tokio"]
+spotify-playback = ["spotify", "dep:cpal", "dep:http", "dep:librespot-core", "dep:librespot-playback", "dep:librespot-protocol", "dep:protobuf", "dep:rtrb", "dep:rustls", "dep:tokio"]
 yandex = ["dep:getrandom", "dep:serde", "dep:serde_json", "dep:ureq"]
 yandex-playback = ["yandex", "dep:md5", "dep:player-core", "dep:quick-xml"]
 
@@ -16,11 +16,14 @@ base64 = { version = "0.23.1", optional = true }
 cpal = { version = "0.18.2", optional = true }
 futures-util = { version = "0.3.32", optional = true }
 getrandom = { version = "0.4.4", optional = true }
+http = { version = "1", optional = true }
 librespot-core = { version = "=0.8.0", default-features = false, features = ["rustls-tls-webpki-roots"], optional = true }
 librespot-playback = { version = "=0.8.0", default-features = false, features = ["rustls-tls-webpki-roots"], optional = true }
+librespot-protocol = { version = "=0.8.0", optional = true }
 md5 = { package = "md-5", version = "0.10.6", optional = true }
 player-core = { path = "../player-core", optional = true }
 player-library = { path = "../player-library" }
+protobuf = { version = "3.7", optional = true }
 quick-xml = { version = "0.42.0", features = ["serialize"], optional = true }
 rtrb = { version = "0.4.1", optional = true }
 rustls = { version = "0.23", default-features = false, features = ["ring"], optional = true }
