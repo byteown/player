@@ -9,7 +9,7 @@ use std::{
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use librespot_core::{
-    Session, SessionConfig, SpotifyUri, authentication::Credentials, error::ErrorKind,
+    Session, SessionConfig, SpotifyId, SpotifyUri, authentication::Credentials, error::ErrorKind,
 };
 use librespot_playback::{
     audio_backend::{Sink, SinkError, SinkResult},
@@ -19,7 +19,9 @@ use librespot_playback::{
     mixer::{Mixer, MixerConfig, softmixer::SoftMixer},
     player::{Player, PlayerEvent as SpotifyEvent, PlayerEventChannel},
 };
+use librespot_protocol::metadata::{Restriction, Track as ProtoTrack};
 use player_library::{Service, SourceId};
+use protobuf::Message;
 use rtrb::{Producer, RingBuffer};
 use tokio::runtime::Runtime;
 
@@ -89,6 +91,110 @@ pub(super) fn resolve_username(client_id: &str, access: &str) -> Result<String, 
         .map_err(|_| Error::Unavailable)?
 }
 
+async fn wait_for_session_ready(session: &Session) {
+    // DispatchTask populates country and product attributes asynchronously after
+    // Session::connect returns; loading before CountryCode arrives fails availability checks.
+    for _ in 0..150 {
+        if session.is_invalid() || !session.country().is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    if !session.country().is_empty() && session.get_user_attribute("catalogue").is_none() {
+        for _ in 0..15 {
+            if session.is_invalid() || session.get_user_attribute("catalogue").is_some() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+}
+
+fn country_list_contains(codes: &str, country: &str) -> bool {
+    country.len() == 2
+        && codes
+            .as_bytes()
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .any(|pair| pair.eq_ignore_ascii_case(country.as_bytes()))
+}
+
+fn is_track_allowed_in_country(
+    restrictions: &[Restriction],
+    country: &str,
+    catalogue: &str,
+) -> bool {
+    for restriction in restrictions
+        .iter()
+        .filter(|r| r.catalogue_str.iter().any(|c| c == catalogue))
+    {
+        if restriction.has_countries_allowed() {
+            return country_list_contains(restriction.countries_allowed(), country);
+        }
+        if restriction.has_countries_forbidden() {
+            return !country_list_contains(restriction.countries_forbidden(), country);
+        }
+    }
+    true
+}
+
+fn alternative_track_uri(alt: &ProtoTrack) -> Option<SpotifyUri> {
+    let id = SpotifyId::from_raw(alt.gid()).ok()?;
+    Some(SpotifyUri::Track { id })
+}
+
+async fn resolve_playable_uri(session: &Session, uri: SpotifyUri) -> SpotifyUri {
+    let country = session.country();
+    if country.is_empty() {
+        return uri;
+    }
+    let catalogue = session
+        .get_user_attribute("catalogue")
+        .unwrap_or_else(|| String::from("premium"));
+    let Ok(Ok(raw)) = tokio::time::timeout(
+        Duration::from_secs(8),
+        session.spclient().get_track_metadata(&uri),
+    )
+    .await
+    else {
+        return uri;
+    };
+    let Ok(proto) = ProtoTrack::parse_from_bytes(&raw) else {
+        return uri;
+    };
+    if !proto.file.is_empty()
+        && is_track_allowed_in_country(&proto.restriction, &country, &catalogue)
+    {
+        return uri;
+    }
+    for alt in proto.alternative.iter().take(6) {
+        let Some(alt_uri) = alternative_track_uri(alt) else {
+            continue;
+        };
+        if !alt.file.is_empty()
+            && is_track_allowed_in_country(&alt.restriction, &country, &catalogue)
+        {
+            return alt_uri;
+        }
+        let Ok(Ok(alt_raw)) = tokio::time::timeout(
+            Duration::from_secs(6),
+            session.spclient().get_track_metadata(&alt_uri),
+        )
+        .await
+        else {
+            continue;
+        };
+        if let Ok(alt_proto) = ProtoTrack::parse_from_bytes(&alt_raw)
+            && !alt_proto.file.is_empty()
+            && is_track_allowed_in_country(&alt_proto.restriction, &country, &catalogue)
+        {
+            return alt_uri;
+        }
+    }
+    uri
+}
+
 impl Playback for Spotify {
     fn capabilities(&self) -> PlaybackCapabilities {
         PlaybackCapabilities {
@@ -133,7 +239,7 @@ impl Playback for Spotify {
             autoplay: Some(false),
             ..Default::default()
         };
-        let session = runtime.block_on(async {
+        let (session, playable_uri) = runtime.block_on(async {
             let session = Session::new(config, None);
             let result = tokio::time::timeout(
                 Duration::from_secs(12),
@@ -142,7 +248,9 @@ impl Playback for Spotify {
             .await
             .map_err(|_| Error::Unavailable)?;
             result.map_err(|_| Error::AuthorizationRequired)?;
-            Ok::<_, Error>(session)
+            wait_for_session_ready(&session).await;
+            let playable_uri = resolve_playable_uri(&session, uri).await;
+            Ok::<_, Error>((session, playable_uri))
         })?;
         let mixer = SoftMixer::open(MixerConfig {
             volume_ctrl: VolumeCtrl::Linear,
@@ -162,7 +270,7 @@ impl Playback for Spotify {
             move || Box::new(AudioSink::new(target)),
         );
         let events = player.get_player_event_channel();
-        player.load(uri, true, milliseconds(position));
+        player.load(playable_uri, true, milliseconds(position));
         Ok(Box::new(NativeSession {
             _runtime: runtime,
             session,
@@ -175,6 +283,16 @@ impl Playback for Spotify {
             fatal: false,
             duration: None,
         }))
+    }
+}
+
+fn volume_gain(level: f32) -> f32 {
+    if !level.is_finite() || level <= 0.0 {
+        0.0
+    } else if level >= 1.0 {
+        1.0
+    } else {
+        level.clamp(0.0, 1.0).powf(2.2)
     }
 }
 
@@ -280,7 +398,12 @@ impl PlaybackSession for NativeSession {
                     self.ended = Some(Instant::now() + Duration::from_millis(500));
                     return Ok(None);
                 }
-                SpotifyEvent::Unavailable { .. } => {
+                SpotifyEvent::Unavailable { track_id, .. } => {
+                    eprintln!(
+                        "spotify playback unavailable: track={track_id} country={} catalogue={:?}",
+                        self.session.country(),
+                        self.session.get_user_attribute("catalogue")
+                    );
                     self.fatal = true;
                     return Ok(Some(PlayerEvent::State(PlayerState::Failed(
                         Error::TrackUnavailable,
@@ -315,8 +438,9 @@ impl PlaybackSession for NativeSession {
         if !level.is_finite() {
             return Err(Error::InvalidResponse);
         }
+        let gain = volume_gain(level.clamp(0.0, 1.0));
         self.mixer
-            .set_volume((level.clamp(0.0, 1.0) * f32::from(u16::MAX)).round() as u16);
+            .set_volume((gain * f32::from(u16::MAX)).round() as u16);
         Ok(())
     }
 }
@@ -525,5 +649,59 @@ mod tests {
             let session = Session::new(SessionConfig::default(), None);
             session.shutdown();
         });
+    }
+
+    #[test]
+    fn spotify_volume_gain_matches_perceptual_curve() {
+        assert_eq!(volume_gain(0.0), 0.0);
+        assert_eq!(volume_gain(1.0), 1.0);
+        let half = volume_gain(0.5);
+        assert!(half > 0.15 && half < 0.30, "unexpected 50% gain: {half}");
+        assert!(volume_gain(0.25) < half && half < volume_gain(0.75));
+    }
+
+    #[test]
+    fn country_restrictions_and_alternative_uri_resolve_cleanly() {
+        let mut whitelist = Restriction::new();
+        whitelist.catalogue_str.push("premium".into());
+        whitelist.set_countries_allowed("USGBDE".into());
+        assert!(is_track_allowed_in_country(
+            std::slice::from_ref(&whitelist),
+            "US",
+            "premium"
+        ));
+        assert!(!is_track_allowed_in_country(
+            std::slice::from_ref(&whitelist),
+            "RU",
+            "premium"
+        ));
+        assert!(!is_track_allowed_in_country(
+            std::slice::from_ref(&whitelist),
+            "",
+            "premium"
+        ));
+        assert!(is_track_allowed_in_country(
+            std::slice::from_ref(&whitelist),
+            "RU",
+            "free"
+        ));
+
+        let mut blacklist = Restriction::new();
+        blacklist.catalogue_str.push("premium".into());
+        blacklist.set_countries_forbidden("RU".into());
+        assert!(!is_track_allowed_in_country(
+            std::slice::from_ref(&blacklist),
+            "RU",
+            "premium"
+        ));
+        assert!(is_track_allowed_in_country(&[blacklist], "US", "premium"));
+
+        let id = SpotifyId::from_base62("4uLU6hMCjMI75M1A2tKUQC").unwrap();
+        let mut alt = ProtoTrack::new();
+        alt.set_gid(id.to_raw().to_vec());
+        assert_eq!(
+            alternative_track_uri(&alt).unwrap().to_uri().unwrap(),
+            "spotify:track:4uLU6hMCjMI75M1A2tKUQC"
+        );
     }
 }

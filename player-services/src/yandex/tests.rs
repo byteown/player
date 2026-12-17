@@ -160,3 +160,42 @@ fn normalizes_http_trailing_slash_uppercase_hosts_and_nested_covers() {
         assert_eq!(track.metadata.cover_url.as_deref(), expected);
     }
 }
+
+#[test]
+fn parses_string_cover_bare_paths_partial_albums_and_short_track_album_ids() {
+    let payload: ResultBody<Likes> = serde_json::from_value(json!({"result":{"library":{
+        "revision":12,"tracks":[{"id":"22","albumId":"44"},{"id":61}]
+    }}}))
+    .unwrap();
+    assert_eq!(
+        payload.result.library.tracks[0]
+            .album_id
+            .as_ref()
+            .map(|id| match id {
+                Id::String(s) => s.as_str(),
+                _ => "",
+            }),
+        Some("44")
+    );
+
+    for (raw, expected) in [
+        (
+            json!({"id": 10, "title": "Str", "cover": "avatars.yandex.net/get-music-content/42/abc/%%"}),
+            Some("https://avatars.yandex.net/get-music-content/42/abc/200x200"),
+        ),
+        (
+            json!({"id": 11, "title": "Bare", "albums": [{"coverUri": "avatars.yandex.net/get-music-content/42/abc"}]}),
+            Some("https://avatars.yandex.net/get-music-content/42/abc/200x200"),
+        ),
+        (
+            json!({"id": 12, "title": "Subdomain", "coverUri": "https://cdn01.mds.yandex.net/get-music-content/42/abc/%%"}),
+            Some("https://cdn01.mds.yandex.net/get-music-content/42/abc/200x200"),
+        ),
+    ] {
+        let (_, track) = serde_json::from_value::<YandexTrack>(raw)
+            .unwrap()
+            .into_track()
+            .unwrap();
+        assert_eq!(track.metadata.cover_url.as_deref(), expected);
+    }
+}

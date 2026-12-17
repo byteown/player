@@ -17,6 +17,17 @@ use rtrb::RingBuffer;
 
 use crate::{PartDecoder, error::LibError};
 
+/// Map a normalized linear slider position `[0.0, 1.0]` to a perceptual audio gain.
+pub fn volume_gain(level: f32) -> f32 {
+    if !level.is_finite() || level <= 0.0 {
+        0.0
+    } else if level >= 1.0 {
+        1.0
+    } else {
+        level.clamp(0.0, 1.0).powf(2.2)
+    }
+}
+
 pub struct Player {
     _stream: cpal::Stream,
     running: Arc<AtomicBool>,
@@ -134,7 +145,7 @@ impl Player {
             .build_output_stream(
                 config,
                 move |data: &mut [f32], _: &cpal::OutputCallbackInfo| {
-                    let volume_value = f32::from_bits(volume_callback.load(Ordering::Relaxed));
+                    let gain = volume_gain(f32::from_bits(volume_callback.load(Ordering::Relaxed)));
 
                     if clear_buf_callback.load(Ordering::Acquire) {
                         if let Ok(n) = consumer.read_chunk(consumer.slots()) {
@@ -153,7 +164,7 @@ impl Player {
                     for sample in data {
                         match consumer.pop() {
                             Ok(value) => {
-                                *sample = value * volume_value;
+                                *sample = value * gain;
 
                                 samples_got += 1;
                             }
@@ -486,5 +497,22 @@ mod tests {
             map_channels(&[0.75, 0.25], 2, 2, &mut mapped),
             &[0.75, 0.25]
         );
+    }
+
+    #[test]
+    fn volume_gain_uses_perceptual_curve_and_clamps_bounds() {
+        assert_eq!(volume_gain(0.0), 0.0);
+        assert_eq!(volume_gain(-0.5), 0.0);
+        assert_eq!(volume_gain(f32::NAN), 0.0);
+        assert_eq!(volume_gain(f32::INFINITY), 0.0);
+        assert_eq!(volume_gain(1.0), 1.0);
+        assert_eq!(volume_gain(1.5), 1.0);
+
+        let quarter = volume_gain(0.25);
+        let half = volume_gain(0.5);
+        let three_quarters = volume_gain(0.75);
+        assert!(quarter > 0.0 && quarter < half);
+        assert!(half > 0.15 && half < 0.30, "unexpected 50% gain: {half}");
+        assert!(three_quarters > half && three_quarters < 1.0);
     }
 }

@@ -44,6 +44,7 @@ struct Pending {
 }
 struct FullList {
     ids: Vec<String>,
+    request_ids: Vec<String>,
     revision: u64,
 }
 
@@ -103,8 +104,10 @@ struct TrackList {
     tracks: Vec<ShortTrack>,
 }
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct ShortTrack {
     id: Id,
+    album_id: Option<Id>,
 }
 
 #[derive(Deserialize)]
@@ -128,12 +131,43 @@ impl Id {
 }
 
 #[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct YandexCover {
-    uri: Option<String>,
-    #[serde(default)]
-    items_uri: Vec<String>,
+#[serde(untagged)]
+enum YandexCover {
+    Uri(String),
+    Object {
+        uri: Option<String>,
+        #[serde(default, rename = "itemsUri")]
+        items_uri: Vec<String>,
+        #[serde(default)]
+        dir: Option<String>,
+    },
 }
+
+impl YandexCover {
+    fn into_uris(self) -> Vec<String> {
+        match self {
+            Self::Uri(uri) => vec![uri],
+            Self::Object {
+                uri,
+                mut items_uri,
+                dir,
+            } => {
+                let mut out = Vec::with_capacity(1 + items_uri.len());
+                if let Some(u) = uri {
+                    out.push(u);
+                }
+                out.append(&mut items_uri);
+                if out.is_empty()
+                    && let Some(d) = dir
+                {
+                    out.push(d);
+                }
+                out
+            }
+        }
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct YandexTrack {
@@ -144,7 +178,9 @@ struct YandexTrack {
     cover_uri: Option<String>,
     og_image: Option<String>,
     cover: Option<YandexCover>,
+    #[serde(default)]
     artists: Vec<Artist>,
+    #[serde(default)]
     albums: Vec<Album>,
     duration_ms: Option<u64>,
 }
@@ -155,7 +191,7 @@ struct Artist {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Album {
-    title: String,
+    title: Option<String>,
     cover_uri: Option<String>,
     og_image: Option<String>,
     cover: Option<YandexCover>,
@@ -370,26 +406,40 @@ impl Yandex {
         if payload.library.tracks.len() > 100_000 {
             return Err(Error::LimitReached);
         }
-        let ids = payload
-            .library
-            .tracks
-            .into_iter()
-            .map(|t| t.id.into_id())
-            .collect::<Result<Vec<_>, _>>()?;
+        let mut ids = Vec::with_capacity(payload.library.tracks.len());
+        let mut request_ids = Vec::with_capacity(payload.library.tracks.len());
+        for t in payload.library.tracks {
+            let id = t.id.into_id()?;
+            let req = match t.album_id.and_then(|aid| aid.into_id().ok()) {
+                Some(album_id) => format!("{id}:{album_id}"),
+                None => id.clone(),
+            };
+            ids.push(id);
+            request_ids.push(req);
+        }
         Ok(FullList {
             ids,
+            request_ids,
             revision: payload.library.revision,
         })
     }
 
     fn tracks(&mut self, ids: &[String]) -> Result<Vec<Track>, Error> {
-        if ids.is_empty() {
+        self.tracks_for(ids, ids)
+    }
+
+    fn tracks_for(
+        &mut self,
+        canonical_ids: &[String],
+        request_ids: &[String],
+    ) -> Result<Vec<Track>, Error> {
+        if canonical_ids.is_empty() {
             return Ok(vec![]);
         }
         if self.session()?.expires_at <= now().saturating_add(30) {
             self.refresh()?;
         }
-        let id_list = ids.join(",");
+        let id_list = request_ids.join(",");
         let agent = self.agent.clone();
         let request = |access: &str| {
             agent
@@ -407,19 +457,28 @@ impl Yandex {
             }
             result => result?,
         };
-        let mut mapped = HashMap::with_capacity(ids.len());
+        let mut mapped = HashMap::with_capacity(canonical_ids.len());
         for track in response.result {
             let (id, track) = track.into_track()?;
             if mapped.insert(id, track).is_some() {
                 return Err(Error::InvalidResponse);
             }
         }
-        if mapped.len() != ids.len() {
+        if mapped.len() != canonical_ids.len() {
             return Err(Error::InvalidResponse);
         }
-        ids.iter()
+        let tracks: Vec<Track> = canonical_ids
+            .iter()
             .map(|id| mapped.remove(id).ok_or(Error::InvalidResponse))
-            .collect()
+            .collect::<Result<Vec<_>, _>>()?;
+        let missing = tracks
+            .iter()
+            .filter(|t| t.metadata.cover_url.is_none())
+            .count();
+        if missing > 0 {
+            eprintln!("yandex tracks without cover: {missing}/{}", tracks.len());
+        }
+        Ok(tracks)
     }
 }
 
@@ -597,8 +656,13 @@ impl Catalog for Yandex {
             .get(offset..end)
             .ok_or(Error::InvalidResponse)?
             .to_vec();
+        let request_ids = list
+            .request_ids
+            .get(offset..end)
+            .ok_or(Error::InvalidResponse)?
+            .to_vec();
         let revision = list.revision;
-        let tracks = self.tracks(&ids)?;
+        let tracks = self.tracks_for(&ids, &request_ids)?;
         if end == count {
             let last = self.likes.take().ok_or(Error::InvalidResponse)?;
             let fresh = self.load_likes()?;
@@ -661,7 +725,7 @@ impl YandexTrack {
                 album: self
                     .albums
                     .first()
-                    .map(|a| a.title.clone())
+                    .and_then(|a| a.title.clone())
                     .filter(|s| !s.trim().is_empty()),
                 duration_ms: self.duration_ms.filter(|ms| *ms > 0),
                 ..Default::default()
@@ -670,16 +734,12 @@ impl YandexTrack {
         if !track.is_valid() {
             return Err(Error::InvalidResponse);
         }
-        let track_cover = self
-            .cover
-            .into_iter()
-            .flat_map(|c| c.uri.into_iter().chain(c.items_uri));
+        let track_cover = self.cover.into_iter().flat_map(YandexCover::into_uris);
         let album_covers = self.albums.into_iter().flat_map(|a| {
-            [a.cover_uri, a.og_image].into_iter().flatten().chain(
-                a.cover
-                    .into_iter()
-                    .flat_map(|c| c.uri.into_iter().chain(c.items_uri)),
-            )
+            [a.cover_uri, a.og_image]
+                .into_iter()
+                .flatten()
+                .chain(a.cover.into_iter().flat_map(YandexCover::into_uris))
         });
         let covers = [self.cover_uri, self.og_image]
             .into_iter()
@@ -693,6 +753,21 @@ impl YandexTrack {
             }
         }
         Ok((id, track))
+    }
+}
+
+fn is_bare_yandex_cover_path(rest: &str) -> bool {
+    if rest.contains(['?', '#']) {
+        return false;
+    }
+    let mut parts = rest.split('/');
+    match (parts.next(), parts.next(), parts.next(), parts.next()) {
+        (Some("get-music-content"), Some(group), Some(key), None)
+            if !group.is_empty() && !key.is_empty() =>
+        {
+            !key.contains('.') && key != "orig" && !key.contains('x') && !key.starts_with('m')
+        }
+        _ => false,
     }
 }
 
@@ -712,21 +787,15 @@ fn normalize_cover_url(raw: &str) -> Option<String> {
         return None;
     }
     let host = host.to_ascii_lowercase();
-    if !matches!(
-        host.as_str(),
-        "avatars.yandex.net"
-            | "avatars.mds.yandex.net"
-            | "avatars.yandex.ru"
-            | "avatars.mds.yandex.ru"
-            | "avatars-fast.yandex.net"
-            | "avatars.dzeninfra.ru"
-    ) {
+    if !player_library::valid_yandex_cover_host(&host) {
         return None;
     }
     let formatted_rest = if rest.contains("%%") {
         rest.replace("%%", "200x200")
     } else if rest.ends_with('/') {
         format!("{rest}200x200")
+    } else if is_bare_yandex_cover_path(rest) {
+        format!("{rest}/200x200")
     } else {
         rest.to_owned()
     };

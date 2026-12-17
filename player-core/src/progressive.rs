@@ -42,7 +42,17 @@ impl Progressive {
             .spawn(move || {
                 let mut chunk = [0; 32 * 1024];
                 while !stop.load(Ordering::Acquire) {
-                    let read = input.read(&mut chunk);
+                    let read_len = {
+                        let Some(shared) = weak.upgrade() else { break };
+                        let (lock, _) = &*shared;
+                        let size = lock.lock().unwrap().data.len();
+                        if size < 64 * 1024 {
+                            8 * 1024
+                        } else {
+                            chunk.len()
+                        }
+                    };
+                    let read = input.read(&mut chunk[..read_len]);
                     let Some(shared) = weak.upgrade() else { break };
                     let (lock, changed) = &*shared;
                     let mut buf = lock.lock().unwrap();
@@ -60,7 +70,7 @@ impl Progressive {
                         Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
                         Err(e) => buf.end = Some(Err(e)),
                     }
-                    changed.notify_one();
+                    changed.notify_all();
                     if buf.end.is_some() {
                         break;
                     }

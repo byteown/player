@@ -1,8 +1,8 @@
 use std::{
-    collections::{HashMap, HashSet},
+    collections::HashMap,
     io::Read,
     sync::{
-        Arc, Mutex, OnceLock,
+        Arc, Condvar, Mutex, OnceLock,
         atomic::{AtomicBool, AtomicU32, Ordering},
         mpsc::{self, Receiver, RecvTimeoutError, TryRecvError},
     },
@@ -22,8 +22,10 @@ use crate::{Error, Playback, PlaybackCapabilities, PlaybackSession, PlayerEvent,
 const MAX_XML: u64 = 32 * 1024;
 const MAX_AUDIO: usize = 64 * 1024 * 1024;
 const MAX_CANDIDATES: usize = 4;
-const DIRECT_CACHE_TTL: Duration = Duration::from_secs(45);
-const DIRECT_CACHE_MAX: usize = 8;
+const DIRECT_CACHE_TTL: Duration = Duration::from_secs(60);
+const DIRECT_CACHE_MAX: usize = 16;
+
+type PrefetchSlot = Arc<(Mutex<Option<Option<(String, Url)>>>, Condvar)>;
 
 struct CachedDirect {
     codec: String,
@@ -64,9 +66,9 @@ fn direct_cache() -> &'static Mutex<HashMap<String, CachedDirect>> {
     CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-fn prefetch_inflight() -> &'static Mutex<HashSet<String>> {
-    static INFLIGHT: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
-    INFLIGHT.get_or_init(|| Mutex::new(HashSet::new()))
+fn prefetch_inflight() -> &'static Mutex<HashMap<String, PrefetchSlot>> {
+    static INFLIGHT: OnceLock<Mutex<HashMap<String, PrefetchSlot>>> = OnceLock::new();
+    INFLIGHT.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
 fn has_fresh_cached_direct(id: &str, now: Instant) -> bool {
@@ -77,12 +79,20 @@ fn has_fresh_cached_direct(id: &str, now: Instant) -> bool {
     guard.contains_key(id)
 }
 
-fn take_cached_direct(id: &str, now: Instant) -> Option<(String, Url)> {
+fn get_cached_direct(id: &str, now: Instant) -> Option<(String, Url)> {
     let Ok(mut guard) = direct_cache().lock() else {
         return None;
     };
     guard.retain(|_, entry| entry.expires_at > now);
-    guard.remove(id).map(|entry| (entry.codec, entry.url))
+    guard
+        .get(id)
+        .map(|entry| (entry.codec.clone(), entry.url.clone()))
+}
+
+fn invalidate_cached_direct(id: &str) {
+    if let Ok(mut guard) = direct_cache().lock() {
+        guard.remove(id);
+    }
 }
 
 fn store_cached_direct(id: String, codec: String, url: Url, now: Instant) {
@@ -109,13 +119,65 @@ fn store_cached_direct(id: String, codec: String, url: Url, now: Instant) {
     );
 }
 
-struct InflightGuard(String);
+struct InflightGuard {
+    id: String,
+    slot: PrefetchSlot,
+    resolved: Option<(String, Url)>,
+}
+
+impl InflightGuard {
+    fn finish(&mut self, value: (String, Url)) {
+        self.resolved = Some(value);
+    }
+}
+
 impl Drop for InflightGuard {
     fn drop(&mut self) {
         if let Ok(mut guard) = prefetch_inflight().lock() {
-            guard.remove(&self.0);
+            guard.remove(&self.id);
         }
+        let (lock, cv) = &*self.slot;
+        if let Ok(mut outcome) = lock.lock() {
+            *outcome = Some(self.resolved.take());
+        }
+        cv.notify_all();
     }
+}
+
+fn begin_inflight_prefetch(id: &str) -> Option<PrefetchSlot> {
+    let Ok(mut inflight) = prefetch_inflight().lock() else {
+        return None;
+    };
+    if inflight.contains_key(id) {
+        return None;
+    }
+    let slot = Arc::new((Mutex::new(None), Condvar::new()));
+    inflight.insert(id.to_owned(), Arc::clone(&slot));
+    Some(slot)
+}
+
+fn wait_for_inflight_prefetch(id: &str, aborted: &AtomicBool) -> Option<(String, Url)> {
+    let slot = {
+        let Ok(inflight) = prefetch_inflight().lock() else {
+            return None;
+        };
+        inflight.get(id).cloned()?
+    };
+    let (lock, cv) = &*slot;
+    let Ok(mut outcome) = lock.lock() else {
+        return None;
+    };
+    let deadline = Instant::now() + Duration::from_secs(6);
+    while outcome.is_none() {
+        if aborted.load(Ordering::Acquire) || Instant::now() >= deadline {
+            return None;
+        }
+        let wait = deadline
+            .saturating_duration_since(Instant::now())
+            .min(Duration::from_millis(20));
+        outcome = cv.wait_timeout(outcome, wait).ok()?.0;
+    }
+    outcome.clone().flatten()
 }
 
 pub fn prefetch_with_token(access_token: String, track_id: String) {
@@ -125,18 +187,18 @@ pub fn prefetch_with_token(access_token: String, track_id: String) {
     if has_fresh_cached_direct(&id, Instant::now()) {
         return;
     }
-    let Ok(mut inflight) = prefetch_inflight().lock() else {
+    let Some(slot) = begin_inflight_prefetch(&id) else {
         return;
     };
-    if !inflight.insert(id.clone()) {
-        return;
-    }
-    drop(inflight);
 
     let _ = thread::Builder::new()
         .name("yandex-prefetch".into())
         .spawn(move || {
-            let _guard = InflightGuard(id.clone());
+            let mut guard = InflightGuard {
+                id: id.clone(),
+                slot,
+                resolved: None,
+            };
             let aborted = AtomicBool::new(false);
             let Ok(choices) = fetch_download_info(api_agent(), &access_token, &id, &aborted) else {
                 return;
@@ -147,7 +209,8 @@ pub fn prefetch_with_token(access_token: String, track_id: String) {
             let Ok(url) = resolve_candidate_url(cdn_agent(), choice, &aborted) else {
                 return;
             };
-            store_cached_direct(id, choice.codec.clone(), url, Instant::now());
+            store_cached_direct(id, choice.codec.clone(), url.clone(), Instant::now());
+            guard.finish((choice.codec.clone(), url));
         });
 }
 
@@ -276,22 +339,41 @@ fn load_track(
     volume: &AtomicU32,
     paused: &AtomicBool,
 ) -> Result<(Player, Option<Duration>), Error> {
+    let started = Instant::now();
     if aborted.load(Ordering::Acquire) {
         return Err(Error::Cancelled);
     }
     let api = api_agent();
     let cdn = cdn_agent();
 
-    if let Some((codec, url)) = take_cached_direct(id, Instant::now()) {
-        match stream_direct_url(cdn, &codec, url, position, aborted, volume, paused) {
+    if let Some((codec, url)) = get_cached_direct(id, Instant::now()) {
+        match stream_direct_url(
+            cdn, id, &codec, url, position, aborted, volume, paused, true, 0, 0, started,
+        ) {
             Ok(ready) => return Ok(ready),
             Err(Error::Cancelled) => return Err(Error::Cancelled),
             Err(error) => {
+                invalidate_cached_direct(id);
                 eprintln!("yandex prefetched playback fallback for track {id}: {error:?}");
             }
         }
+    } else if let Some((codec, url)) = wait_for_inflight_prefetch(id, aborted) {
+        match stream_direct_url(
+            cdn, id, &codec, url, position, aborted, volume, paused, true, 0, 0, started,
+        ) {
+            Ok(ready) => return Ok(ready),
+            Err(Error::Cancelled) => return Err(Error::Cancelled),
+            Err(error) => {
+                invalidate_cached_direct(id);
+                eprintln!("yandex inflight prefetch fallback for track {id}: {error:?}");
+            }
+        }
+    }
+    if aborted.load(Ordering::Acquire) {
+        return Err(Error::Cancelled);
     }
 
+    let info_start = Instant::now();
     let choices = match fetch_download_info(api, access_token, id, aborted) {
         Ok(choices) => choices,
         Err(error) => {
@@ -301,6 +383,7 @@ fn load_track(
             return Err(error);
         }
     };
+    let info_ms = info_start.elapsed().as_millis();
     let candidates = ordered_candidates(&choices);
     if candidates.is_empty() {
         eprintln!(
@@ -315,7 +398,9 @@ fn load_track(
         if aborted.load(Ordering::Acquire) {
             return Err(Error::Cancelled);
         }
-        match try_candidate(cdn, choice, position, aborted, volume, paused) {
+        match try_candidate(
+            cdn, id, choice, position, aborted, volume, paused, info_ms, started,
+        ) {
             Ok(ready) => return Ok(ready),
             Err(Error::Cancelled) => return Err(Error::Cancelled),
             Err(error) => {
@@ -416,38 +501,56 @@ fn resolve_candidate_url(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn try_candidate(
     cdn_agent: &ureq::Agent,
+    id: &str,
     choice: &DownloadInfo,
     position: Duration,
     aborted: &Arc<AtomicBool>,
     volume: &AtomicU32,
     paused: &AtomicBool,
+    info_ms: u128,
+    started: Instant,
 ) -> Result<(Player, Option<Duration>), Error> {
+    let xml_start = Instant::now();
     let exact = resolve_candidate_url(cdn_agent, choice, aborted)?;
+    let xml_ms = xml_start.elapsed().as_millis();
     if aborted.load(Ordering::Acquire) {
         return Err(Error::Cancelled);
     }
     stream_direct_url(
         cdn_agent,
+        id,
         &choice.codec,
         exact,
         position,
         aborted,
         volume,
         paused,
+        false,
+        info_ms,
+        xml_ms,
+        started,
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn stream_direct_url(
     cdn_agent: &ureq::Agent,
+    id: &str,
     codec: &str,
     exact: Url,
     position: Duration,
     aborted: &Arc<AtomicBool>,
     volume: &AtomicU32,
     paused: &AtomicBool,
+    cache_hit: bool,
+    info_ms: u128,
+    xml_ms: u128,
+    started: Instant,
 ) -> Result<(Player, Option<Duration>), Error> {
+    let http_start = Instant::now();
     let response = retrieve(cdn_agent, exact, aborted)?;
     let content_type = response
         .headers()
@@ -461,27 +564,27 @@ fn stream_direct_url(
     if length.is_some_and(|n| n > MAX_AUDIO as u64) {
         return Err(Error::LimitReached);
     }
-    let mut reader = std::io::BufReader::new(response.into_body().into_reader());
+    let mut reader = response.into_body().into_reader();
     let mut prefix = [0; 8];
     reader
         .read_exact(&mut prefix)
         .map_err(|_| Error::InvalidResponse)?;
+    let http_ms = http_start.elapsed().as_millis();
     let detected_ext = if &prefix[4..] == b"ftyp" {
         "mp4"
     } else {
         codec_ext(codec)
     };
+    let probe_start = Instant::now();
     let stream = std::io::Cursor::new(prefix).chain(reader);
-    let decoder = if detected_ext == "mp3" {
+    let decoder =
         PartDecoder::from_progressive(stream, length, MAX_AUDIO, aborted.clone(), detected_ext)
-    } else {
-        let bytes = read_audio_bytes(stream, aborted)?;
-        PartDecoder::from_bytes(bytes, Some(detected_ext))
-    }
-    .map_err(|_| Error::InvalidResponse)?;
+            .map_err(|_| Error::InvalidResponse)?;
+    let probe_ms = probe_start.elapsed().as_millis();
     if aborted.load(Ordering::Acquire) {
         return Err(Error::Cancelled);
     }
+    let open_start = Instant::now();
     let duration = decoder.duration();
     let initial_volume = f32::from_bits(volume.load(Ordering::Acquire));
     let player = Player::from_decoder_with_volume(decoder, initial_volume)
@@ -492,29 +595,12 @@ fn stream_direct_url(
     if !position.is_zero() && duration.is_none_or(|total| position < total) {
         player.seek(position);
     }
+    let open_ms = open_start.elapsed().as_millis();
+    eprintln!(
+        "yandex playback ready track={id} codec={codec} ext={detected_ext} cache={cache_hit} info_ms={info_ms} xml_ms={xml_ms} http_ms={http_ms} probe_ms={probe_ms} open_ms={open_ms} total_ms={}",
+        started.elapsed().as_millis()
+    );
     Ok((player, duration))
-}
-
-fn read_audio_bytes(mut reader: impl Read, aborted: &AtomicBool) -> Result<Vec<u8>, Error> {
-    let mut bytes = Vec::new();
-    let mut chunk = [0_u8; 32 * 1024];
-    loop {
-        if aborted.load(Ordering::Acquire) {
-            return Err(Error::Cancelled);
-        }
-        let read = reader.read(&mut chunk).map_err(|_| Error::Unavailable)?;
-        if read == 0 {
-            break;
-        }
-        if bytes.len() + read > MAX_AUDIO {
-            return Err(Error::LimitReached);
-        }
-        bytes.extend_from_slice(&chunk[..read]);
-    }
-    if bytes.is_empty() {
-        return Err(Error::InvalidResponse);
-    }
-    Ok(bytes)
 }
 
 fn valid_audio_content_type(raw: &str) -> bool {
@@ -973,8 +1059,33 @@ mod tests {
         assert!(guard.contains_key(&format!("200{DIRECT_CACHE_MAX}")));
         drop(guard);
 
-        let hit = take_cached_direct("2001", base + Duration::from_secs(5));
+        let hit = get_cached_direct("2001", base + Duration::from_secs(5));
         assert_eq!(hit.as_ref().map(|(c, _)| c.as_str()), Some("mp3"));
-        assert!(take_cached_direct("2001", base + Duration::from_secs(5)).is_none());
+        assert!(get_cached_direct("2001", base + Duration::from_secs(5)).is_some());
+        invalidate_cached_direct("2001");
+        assert!(get_cached_direct("2001", base + Duration::from_secs(5)).is_none());
+
+        if let Ok(mut guard) = prefetch_inflight().lock() {
+            guard.clear();
+        }
+        let slot = begin_inflight_prefetch("3001").unwrap();
+        assert!(begin_inflight_prefetch("3001").is_none());
+        let aborted = AtomicBool::new(false);
+        let worker = thread::spawn(move || {
+            let mut guard = InflightGuard {
+                id: "3001".into(),
+                slot,
+                resolved: None,
+            };
+            thread::sleep(Duration::from_millis(20));
+            guard.finish(("mp3".into(), url));
+        });
+        let awaited = wait_for_inflight_prefetch("3001", &aborted);
+        worker.join().unwrap();
+        assert_eq!(awaited.as_ref().map(|(c, _)| c.as_str()), Some("mp3"));
+        assert!(begin_inflight_prefetch("3001").is_some());
+        if let Ok(mut guard) = prefetch_inflight().lock() {
+            guard.clear();
+        }
     }
 }

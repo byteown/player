@@ -20,37 +20,21 @@ pub enum YandexBegin {
 }
 
 impl Client {
-    fn with_yandex<T>(
-        &self,
-        operation: impl FnOnce(
-            &SavedSession,
-            Option<&AppCredentials>,
-            &mut Yandex,
-        ) -> Result<T, ClientError>,
-    ) -> Result<T, ClientError> {
-        let session = self.active_session()?;
-        let creds = provider_config::load_credentials(
-            Service::YandexMusic,
-            self.base_url.as_str(),
-            &session.login,
-        )?;
+    fn ensure_yandex_provider<'a>(
+        service: &'a mut Option<Provider>,
+        base_url: &url::Url,
+        login: &str,
+        creds: &Option<AppCredentials>,
+    ) -> Result<&'a mut Provider, ClientError> {
         let effective_id = creds
             .as_ref()
             .map_or(player_services::yandex::DEFAULT_CLIENT_ID, |c| {
                 c.client_id.as_str()
             });
-        let scope = format!(
-            "yandex/{}/{}/{}",
-            self.base_url, session.login, effective_id
-        );
-        let mut service = self.yandex.lock().unwrap_or_else(|poisoned| {
-            let mut guard = poisoned.into_inner();
-            *guard = None;
-            guard
-        });
+        let scope = format!("yandex/{base_url}/{login}/{effective_id}");
         if service
             .as_ref()
-            .is_none_or(|provider| provider.scope != scope || provider.creds != creds)
+            .is_none_or(|provider| provider.scope != scope || &provider.creds != creds)
         {
             let vault = SessionVault::new(&scope);
             let adapter = match creds.as_ref() {
@@ -68,8 +52,64 @@ impl Client {
                 adapter,
             });
         }
-        let provider = service.as_mut().expect("Yandex is initialized");
+        Ok(service.as_mut().expect("Yandex is initialized"))
+    }
+
+    fn with_yandex<T>(
+        &self,
+        operation: impl FnOnce(
+            &SavedSession,
+            Option<&AppCredentials>,
+            &mut Yandex,
+        ) -> Result<T, ClientError>,
+    ) -> Result<T, ClientError> {
+        let session = self.active_session()?;
+        let creds = provider_config::load_credentials(
+            Service::YandexMusic,
+            self.base_url.as_str(),
+            &session.login,
+        )?;
+        let mut service = self.yandex.lock().unwrap_or_else(|poisoned| {
+            let mut guard = poisoned.into_inner();
+            *guard = None;
+            guard
+        });
+        let provider =
+            Self::ensure_yandex_provider(&mut service, &self.base_url, &session.login, &creds)?;
         operation(&session, provider.creds.as_ref(), &mut provider.adapter)
+    }
+
+    #[cfg(feature = "yandex-playback")]
+    pub fn warm_yandex_token(&self) {
+        if self
+            .yandex_token
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .is_some()
+        {
+            return;
+        }
+        let Ok(session) = self.active_session() else {
+            return;
+        };
+        let Ok(creds) = provider_config::load_credentials(
+            Service::YandexMusic,
+            self.base_url.as_str(),
+            &session.login,
+        ) else {
+            return;
+        };
+        let Ok(mut service) = self.yandex.try_lock() else {
+            return;
+        };
+        let Ok(provider) =
+            Self::ensure_yandex_provider(&mut service, &self.base_url, &session.login, &creds)
+        else {
+            return;
+        };
+        if provider.adapter.restore().ok().flatten().is_some() {
+            self.cache_yandex_token(&mut provider.adapter);
+        }
     }
 
     pub(super) fn clear_yandex_token(&self) {
@@ -274,6 +314,7 @@ impl Client {
 
     #[cfg(feature = "yandex-playback")]
     pub fn yandex_prefetch(&self, id: &str) {
+        self.warm_yandex_token();
         let token = self
             .yandex_token
             .lock()

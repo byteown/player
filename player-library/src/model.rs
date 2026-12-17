@@ -94,6 +94,52 @@ fn valid_isrc(s: &str) -> bool {
         })
 }
 
+fn valid_dns_label_host(host: &str) -> bool {
+    !host.is_empty()
+        && host
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-')
+        && !host.starts_with('.')
+        && !host.ends_with('.')
+        && !host.contains("..")
+}
+
+pub fn valid_yandex_cover_host(host: &str) -> bool {
+    let lower = host.to_ascii_lowercase();
+    if !valid_dns_label_host(&lower) {
+        return false;
+    }
+    matches!(
+        lower.as_str(),
+        "avatars.yandex.net"
+            | "avatars.mds.yandex.net"
+            | "avatars.yandex.ru"
+            | "avatars.mds.yandex.ru"
+            | "avatars-fast.yandex.net"
+            | "avatars.dzeninfra.ru"
+    ) || lower.ends_with(".mds.yandex.net")
+        || lower.ends_with(".mds.yandex.ru")
+        || lower.ends_with(".avatars.yandex.net")
+        || lower.ends_with(".avatars.yandex.ru")
+        || (lower.starts_with("avatars")
+            && (lower.ends_with(".yandex.net")
+                || lower.ends_with(".yandex.ru")
+                || lower.ends_with(".dzeninfra.ru")))
+}
+
+pub fn valid_cover_host(host: &str) -> bool {
+    matches!(
+        host.to_ascii_lowercase().as_str(),
+        "i.scdn.co"
+            | "image-cdn-ak.spotifycdn.com"
+            | "image-cdn-fa.spotifycdn.com"
+            | "i.ytimg.com"
+            | "i1.ytimg.com"
+            | "lh3.googleusercontent.com"
+            | "lh3.ggpht.com"
+    ) || valid_yandex_cover_host(host)
+}
+
 /// Cover links may eventually be fetched by a client on a different network.
 /// Keep private URLs, credentials and provider access tokens out of snapshots.
 pub fn valid_cover(value: &str) -> bool {
@@ -109,24 +155,7 @@ pub fn valid_cover(value: &str) -> bool {
         && url.port().is_none()
         && url.query().is_none()
         && url.fragment().is_none()
-        && matches!(
-            url.host_str(),
-            Some(
-                "i.scdn.co"
-                    | "image-cdn-ak.spotifycdn.com"
-                    | "image-cdn-fa.spotifycdn.com"
-                    | "avatars.yandex.net"
-                    | "avatars.mds.yandex.net"
-                    | "avatars.yandex.ru"
-                    | "avatars.mds.yandex.ru"
-                    | "avatars-fast.yandex.net"
-                    | "avatars.dzeninfra.ru"
-                    | "i.ytimg.com"
-                    | "i1.ytimg.com"
-                    | "lh3.googleusercontent.com"
-                    | "lh3.ggpht.com"
-            )
-        )
+        && url.host_str().is_some_and(valid_cover_host)
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]

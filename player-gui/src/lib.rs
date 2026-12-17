@@ -103,16 +103,98 @@ fn cover_mime(bytes: &[u8]) -> Option<&'static str> {
         Some("image/webp")
     } else if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
         Some("image/gif")
+    } else if bytes.len() >= 12
+        && &bytes[4..8] == b"ftyp"
+        && matches!(&bytes[8..12], b"avif" | b"avis" | b"mif1")
+    {
+        Some("image/avif")
     } else {
         None
     }
 }
 
-fn remote_cover_sync(url: &str) -> Option<String> {
+fn valid_cover_redirect(url: &url::Url) -> bool {
+    url.scheme() == "https"
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.port().is_none()
+        && url.fragment().is_none()
+        && url.host_str().is_some_and(player_library::valid_cover_host)
+}
+
+fn yandex_size_fallbacks(url: &str) -> Vec<String> {
+    let Some(prefix) = url.strip_suffix("/200x200") else {
+        return Vec::new();
+    };
+    let Ok(parsed) = url::Url::parse(url) else {
+        return Vec::new();
+    };
+    if !parsed
+        .host_str()
+        .is_some_and(player_library::valid_yandex_cover_host)
+    {
+        return Vec::new();
+    }
+    ["/400x400", "/m200x200", "/orig"]
+        .into_iter()
+        .map(|suffix| format!("{prefix}{suffix}"))
+        .collect()
+}
+
+fn fetch_cover_data_url(agent: &ureq::Agent, candidate: &str) -> Result<String, Option<u16>> {
     use base64::{Engine, engine::general_purpose::STANDARD};
+    use std::io::Read;
+
+    let mut current = url::Url::parse(candidate).map_err(|_| None)?;
+    let mut response = None;
+    for _ in 0..4 {
+        let res = agent.get(current.as_str()).call().map_err(|_| None)?;
+        let status = res.status().as_u16();
+        match status {
+            200 => {
+                response = Some(res);
+                break;
+            }
+            301 | 302 | 303 | 307 | 308 => {
+                let location = res
+                    .headers()
+                    .get("Location")
+                    .and_then(|v| v.to_str().ok())
+                    .ok_or(Some(status))?;
+                let next = current.join(location).map_err(|_| None)?;
+                if !valid_cover_redirect(&next) {
+                    return Err(Some(status));
+                }
+                current = next;
+            }
+            _ => return Err(Some(status)),
+        }
+    }
+    let response = response.ok_or(None)?;
+    if response
+        .body()
+        .content_length()
+        .is_some_and(|len| len > MAX_REMOTE_COVER_BYTES as u64)
+    {
+        return Err(None);
+    }
+    let mut bytes = Vec::new();
+    response
+        .into_body()
+        .into_reader()
+        .take((MAX_REMOTE_COVER_BYTES + 1) as u64)
+        .read_to_end(&mut bytes)
+        .map_err(|_| None)?;
+    if bytes.len() > MAX_REMOTE_COVER_BYTES {
+        return Err(None);
+    }
+    let mime = cover_mime(&bytes).ok_or(None)?;
+    Ok(format!("data:{mime};base64,{}", STANDARD.encode(&bytes)))
+}
+
+fn remote_cover_sync(url: &str) -> Option<String> {
     use std::{
         collections::HashMap,
-        io::Read,
         sync::{Mutex, OnceLock},
         time::Duration,
     };
@@ -141,46 +223,26 @@ fn remote_cover_sync(url: &str) -> Option<String> {
             .into()
     });
 
-    let mut current = url::Url::parse(url).ok()?;
-    let mut response = None;
-    for _ in 0..4 {
-        let res = agent.get(current.as_str()).call().ok()?;
-        match res.status().as_u16() {
-            200 => {
-                response = Some(res);
+    let mut data_url = fetch_cover_data_url(agent, url);
+    if matches!(data_url, Err(Some(404)) | Err(None)) {
+        for fallback in yandex_size_fallbacks(url) {
+            data_url = fetch_cover_data_url(agent, &fallback);
+            if data_url.is_ok() {
                 break;
             }
-            301 | 302 | 303 | 307 | 308 => {
-                let location = res.headers().get("Location")?.to_str().ok()?;
-                let next = current.join(location).ok()?;
-                if !player_library::valid_cover(next.as_str()) {
-                    return None;
-                }
-                current = next;
-            }
-            _ => return None,
         }
     }
-    let response = response?;
-    if response
-        .body()
-        .content_length()
-        .is_some_and(|len| len > MAX_REMOTE_COVER_BYTES as u64)
-    {
-        return None;
-    }
-    let mut bytes = Vec::new();
-    response
-        .into_body()
-        .into_reader()
-        .take((MAX_REMOTE_COVER_BYTES + 1) as u64)
-        .read_to_end(&mut bytes)
-        .ok()?;
-    if bytes.len() > MAX_REMOTE_COVER_BYTES {
-        return None;
-    }
-    let mime = cover_mime(&bytes)?;
-    let data_url = format!("data:{mime};base64,{}", STANDARD.encode(&bytes));
+    let data_url = match data_url {
+        Ok(data_url) => data_url,
+        Err(status) => {
+            let host = url::Url::parse(url)
+                .ok()
+                .and_then(|u| u.host_str().map(str::to_owned))
+                .unwrap_or_default();
+            eprintln!("remote_cover failed: host={host} status={status:?}");
+            return None;
+        }
+    };
     if let Ok(mut guard) = cache.lock() {
         if guard.len() >= MAX_REMOTE_COVER_CACHE {
             guard.clear();
@@ -257,7 +319,12 @@ async fn sign_in(
     login: String,
     password: String,
 ) -> Result<LibraryView, ClientError> {
-    request_client(server, move |client| client.sign_in(login, password)).await
+    let view = request_client(server.clone(), move |client| {
+        client.sign_in(login, password)
+    })
+    .await?;
+    warm_yandex_async(&server);
+    Ok(view)
 }
 
 #[tauri::command]
@@ -266,14 +333,35 @@ async fn register_account(
     login: String,
     password: String,
 ) -> Result<LibraryView, ClientError> {
-    request_client(server, move |client| client.register(login, password)).await
+    let view = request_client(server.clone(), move |client| {
+        client.register(login, password)
+    })
+    .await?;
+    warm_yandex_async(&server);
+    Ok(view)
 }
 
 #[tauri::command]
 async fn restore_session(
     server: State<'_, Arc<ServerManager>>,
 ) -> Result<Option<client::RestoredSession>, ClientError> {
-    request_client(server, Client::restore).await
+    let restored = request_client(server.clone(), Client::restore).await?;
+    if restored.is_some() {
+        warm_yandex_async(&server);
+    }
+    Ok(restored)
+}
+
+fn warm_yandex_async(server: &Arc<ServerManager>) {
+    #[cfg(feature = "yandex-playback")]
+    {
+        let client = server.client();
+        drop(tauri::async_runtime::spawn_blocking(move || {
+            client.warm_yandex_token()
+        }));
+    }
+    #[cfg(not(feature = "yandex-playback"))]
+    let _ = server;
 }
 
 #[tauri::command]
@@ -533,7 +621,10 @@ async fn play_yandex(
 fn prefetch_yandex(server: State<'_, Arc<ServerManager>>, track_id: String) {
     #[cfg(feature = "yandex-playback")]
     {
-        server.client().yandex_prefetch(&track_id);
+        let client = server.client();
+        drop(tauri::async_runtime::spawn_blocking(move || {
+            client.yandex_prefetch(&track_id)
+        }));
     }
     #[cfg(not(feature = "yandex-playback"))]
     let _ = (server, track_id);
@@ -800,7 +891,7 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
-    use super::{cover_mime, remote_cover_sync};
+    use super::{cover_mime, remote_cover_sync, yandex_size_fallbacks};
 
     #[test]
     fn remote_cover_validates_urls_and_detects_image_magic_bytes() {
@@ -811,9 +902,22 @@ mod tests {
         );
         assert_eq!(cover_mime(b"RIFF\x00\x00\x00\x00WEBP"), Some("image/webp"));
         assert_eq!(cover_mime(b"GIF89a\x01\x00"), Some("image/gif"));
+        assert_eq!(
+            cover_mime(b"\x00\x00\x00\x1cftypavif\x00\x00"),
+            Some("image/avif")
+        );
         assert_eq!(cover_mime(b"<svg></svg>"), None);
         assert!(remote_cover_sync("http://avatars.yandex.net/x").is_none());
         assert!(remote_cover_sync("https://evil.example/x").is_none());
         assert!(remote_cover_sync("https://avatars.yandex.net/x?token=1").is_none());
+        assert_eq!(
+            yandex_size_fallbacks("https://avatars.yandex.net/get-music-content/42/abc/200x200"),
+            vec![
+                "https://avatars.yandex.net/get-music-content/42/abc/400x400",
+                "https://avatars.yandex.net/get-music-content/42/abc/m200x200",
+                "https://avatars.yandex.net/get-music-content/42/abc/orig",
+            ]
+        );
+        assert!(yandex_size_fallbacks("https://i.scdn.co/image/200x200").is_empty());
     }
 }
