@@ -98,6 +98,7 @@ pub(super) fn decode_collection_item(bytes: &[u8]) -> Result<CollectionItem, Err
 pub(super) fn decode_page_response(bytes: &[u8]) -> Result<CollectionPage, Error> {
     let mut is = CodedInputStream::from_bytes(bytes);
     let mut items = Vec::new();
+    let mut has_sync_token = false;
     let mut next_page_token = String::new();
     while let Some(tag) = is
         .read_raw_tag_or_eof()
@@ -113,11 +114,22 @@ pub(super) fn decode_page_response(bytes: &[u8]) -> Result<CollectionPage, Error
             (2, WireType::LengthDelimited) => {
                 next_page_token = is.read_string().map_err(|_| Error::InvalidResponse)?;
             }
+            (3, WireType::LengthDelimited) => {
+                has_sync_token = !is
+                    .read_bytes()
+                    .map_err(|_| Error::InvalidResponse)?
+                    .is_empty();
+            }
             (_, wire_type) => {
                 is.skip_field(wire_type)
                     .map_err(|_| Error::InvalidResponse)?;
             }
         }
+    }
+    if items.iter().any(|item| item.uri.is_empty())
+        || (items.is_empty() && !has_sync_token && next_page_token.is_empty())
+    {
+        return Err(Error::InvalidResponse);
     }
     Ok(CollectionPage {
         items,
@@ -125,27 +137,28 @@ pub(super) fn decode_page_response(bytes: &[u8]) -> Result<CollectionPage, Error
     })
 }
 
-pub(super) fn extract_collection_track_uris(items: &[CollectionItem]) -> Vec<(String, SpotifyUri)> {
+fn extract_collection_track_uris(
+    items: &[CollectionItem],
+) -> Result<Vec<(String, SpotifyUri)>, Error> {
     let mut seen = HashSet::new();
     let mut tracks = Vec::new();
     for item in items {
         if item.is_removed || !item.uri.starts_with("spotify:track:") {
             continue;
         }
-        let Ok(uri) = SpotifyUri::from_uri(&item.uri) else {
-            continue;
-        };
+        let uri = SpotifyUri::from_uri(&item.uri).map_err(|_| Error::InvalidResponse)?;
         let SpotifyUri::Track { id } = &uri else {
-            continue;
+            return Err(Error::InvalidResponse);
         };
-        let Ok(track_id) = id.to_base62() else {
-            continue;
-        };
-        if valid_id(&track_id) && seen.insert(track_id.clone()) {
+        let track_id = id.to_base62().map_err(|_| Error::InvalidResponse)?;
+        if !valid_id(&track_id) {
+            return Err(Error::InvalidResponse);
+        }
+        if seen.insert(track_id.clone()) {
             tracks.push((track_id, uri));
         }
     }
-    tracks
+    Ok(tracks)
 }
 
 pub(super) fn proto_track_to_library(proto: &ProtoTrack) -> Option<Track> {
@@ -180,9 +193,7 @@ pub(super) fn proto_track_to_library(proto: &ProtoTrack) -> Option<Track> {
             ..Metadata::default()
         },
     };
-    if !result.is_valid() {
-        return None;
-    }
+    super::normalize_metadata(&mut result).ok()?;
     if let Some(album) = album_ref {
         let images = if !album.cover_group.image.is_empty() {
             album.cover_group.image.as_slice()
@@ -273,7 +284,7 @@ async fn fetch_likes_page_async(
     .map_err(|err| map_session_error(&err))?;
 
     let page = decode_page_response(&raw)?;
-    let ordered = extract_collection_track_uris(&page.items);
+    let ordered = extract_collection_track_uris(&page.items)?;
     let mut resolved = HashMap::with_capacity(ordered.len());
 
     for chunk in ordered.chunks(METADATA_BATCH_SIZE) {
@@ -312,19 +323,23 @@ async fn fetch_likes_page_async(
                 let Ok(proto) = ProtoTrack::parse_from_bytes(&any.value) else {
                     continue;
                 };
-                if let Some(track) = proto_track_to_library(&proto)
-                    && let SourceId::Remote { ref track_id, .. } = track.source
+                if let Some(mut track) = proto_track_to_library(&proto)
+                    && let SourceId::Remote { track_id, .. } = &mut track.source
                 {
+                    // A region-specific playable replacement may have a different GID.
+                    // Preserve the saved URI for identity, deduplication and future sync.
+                    if let Some(original) = item.entity_uri.strip_prefix("spotify:track:")
+                        && valid_id(original)
+                    {
+                        *track_id = original.to_owned();
+                    }
                     resolved.insert(track_id.clone(), track);
                 }
             }
         }
     }
 
-    let tracks = ordered
-        .into_iter()
-        .filter_map(|(id, _)| resolved.remove(&id))
-        .collect();
+    let tracks = complete_tracks(ordered, resolved)?;
     let next = (!page.next_page_token.is_empty()).then(|| format!("sp:{}", page.next_page_token));
 
     Ok(LikePage {
@@ -332,6 +347,16 @@ async fn fetch_likes_page_async(
         next,
         total: None,
     })
+}
+
+fn complete_tracks(
+    ordered: Vec<(String, SpotifyUri)>,
+    mut resolved: HashMap<String, Track>,
+) -> Result<Vec<Track>, Error> {
+    ordered
+        .into_iter()
+        .map(|(id, _)| resolved.remove(&id).ok_or(Error::InvalidResponse))
+        .collect()
 }
 
 pub(super) fn fetch_track(client_id: &str, access: &str, track_id: &str) -> Result<Track, Error> {
@@ -465,9 +490,21 @@ mod tests {
                 is_removed: false,
             },
         ];
-        let uris = extract_collection_track_uris(&items);
+        let uris = extract_collection_track_uris(&items).unwrap();
         assert_eq!(uris.len(), 1);
         assert_eq!(uris[0].0, "4uLU6hMCjMI75M1A2tKUQC");
+    }
+
+    #[test]
+    fn missing_metadata_or_unrecognized_page_cannot_clear_likes() {
+        assert_eq!(decode_page_response(&[]), Err(Error::InvalidResponse));
+        assert_eq!(decode_page_response(&[26, 1, b's']).unwrap().items.len(), 0);
+        let id = "4uLU6hMCjMI75M1A2tKUQC";
+        let uri = SpotifyUri::from_uri(&format!("spotify:track:{id}")).unwrap();
+        assert_eq!(
+            complete_tracks(vec![(id.into(), uri)], HashMap::new()),
+            Err(Error::InvalidResponse)
+        );
     }
 
     #[test]

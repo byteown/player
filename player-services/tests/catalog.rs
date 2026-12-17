@@ -8,6 +8,7 @@ struct Fixture {
     initial: ConnectionInfo,
     replacement: Option<ConnectionInfo>,
     cursors: Vec<Option<String>>,
+    fallback: bool,
 }
 
 impl Fixture {
@@ -22,6 +23,7 @@ impl Fixture {
             },
             replacement: None,
             cursors: vec![],
+            fallback: false,
         }
     }
 }
@@ -43,6 +45,9 @@ impl Catalog for Fixture {
             self.replacement.as_ref().unwrap_or(&self.initial)
         }
         .clone())
+    }
+    fn likes_fallback_cursor(&self, error: Error) -> Option<&'static str> {
+        (self.fallback && error == Error::Unavailable).then_some("web:start")
     }
     fn likes_page(&mut self, cursor: Option<&str>) -> Result<LikePage, Error> {
         self.cursors.push(cursor.map(str::to_owned));
@@ -152,4 +157,34 @@ fn rejects_short_repeated_and_inconsistent_pages() {
         ),
         Err(Error::LimitReached)
     ));
+}
+
+#[test]
+fn fallback_restarts_without_mixing_pages_or_accounts() {
+    for switched in [false, true] {
+        let mut provider = Fixture::new([
+            Ok(page(&["stale"], Some("second"), None)),
+            Err(Error::Unavailable),
+            Ok(page(&["new"], None, Some(1))),
+        ]);
+        provider.fallback = true;
+        if switched {
+            provider.replacement = Some(ConnectionInfo {
+                account_id: "two".into(),
+                ..provider.initial.clone()
+            });
+        }
+        let result = read_all_likes(&mut provider, SyncLimits::default());
+        assert_eq!(
+            provider.cursors,
+            [None, Some("second".into()), Some("web:start".into())]
+        );
+        if switched {
+            assert!(matches!(result, Err(Error::AccountChanged)));
+        } else {
+            let tracks = result.unwrap().tracks;
+            assert_eq!(tracks.len(), 1);
+            assert_eq!(tracks[0].metadata.title, "new");
+        }
+    }
 }

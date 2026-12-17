@@ -115,6 +115,7 @@ struct SavedItem {
 #[derive(Deserialize)]
 struct SpotifyTrack {
     id: Option<String>,
+    #[serde(default)]
     is_local: bool,
     name: String,
     artists: Vec<Artist>,
@@ -224,6 +225,16 @@ impl Catalog for Spotify {
         Ok(self.session()?.connection.clone())
     }
 
+    #[cfg(feature = "spotify-playback")]
+    fn likes_fallback_cursor(&self, error: Error) -> Option<&'static str> {
+        (self.client_id == DEFAULT_CLIENT_ID
+            && matches!(
+                error,
+                Error::Unavailable | Error::InvalidResponse | Error::TrackUnavailable
+            ))
+        .then_some("web:start")
+    }
+
     fn likes_page(&mut self, cursor: Option<&str>) -> Result<LikePage, Error> {
         #[cfg(feature = "spotify-playback")]
         {
@@ -235,6 +246,8 @@ impl Catalog for Spotify {
             }
         }
         let (offset, previous_total) = match cursor {
+            #[cfg(feature = "spotify-playback")]
+            Some("web:start") => (0, None),
             Some(cursor) => {
                 let (offset, total) = cursor.split_once(':').ok_or(Error::InvalidResponse)?;
                 (
@@ -378,9 +391,7 @@ impl SpotifyTrack {
                 ..Metadata::default()
             },
         };
-        if !result.is_valid() {
-            return Err(Error::InvalidResponse);
-        }
+        normalize_metadata(&mut result)?;
         if let Some(image) = self
             .album
             .images
@@ -395,6 +406,18 @@ impl SpotifyTrack {
         }
         Ok(Some(result))
     }
+}
+
+fn normalize_metadata(track: &mut Track) -> Result<(), Error> {
+    let meta = &mut track.metadata;
+    meta.artists.retain(|name| !name.trim().is_empty());
+    meta.album = meta.album.take().filter(|name| !name.trim().is_empty());
+    meta.duration_ms = meta.duration_ms.filter(|&ms| ms > 0);
+    if !track.is_valid() {
+        // A missing or malformed optional ISRC must not invalidate an entire library.
+        track.metadata.isrc = None;
+    }
+    track.is_valid().then_some(()).ok_or(Error::InvalidResponse)
 }
 
 fn valid_id(id: &str) -> bool {

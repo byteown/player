@@ -115,6 +115,8 @@ pub enum ClientError {
     SpotifyConfiguration,
     SpotifyDisconnected,
     SpotifyUnavailable,
+    SpotifyIncomplete,
+    SpotifyAccessDenied,
     SpotifyRateLimited,
     SpotifyConflict,
     YandexConfiguration,

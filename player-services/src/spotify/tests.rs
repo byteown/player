@@ -151,3 +151,21 @@ fn begin_connect_replaces_pending_listener_and_retries_short_rate_limits() {
     );
     long_server.join().unwrap();
 }
+
+#[test]
+fn optional_spotify_fields_do_not_block_saved_tracks() {
+    let mut raw = item("1234567890123456789012", false);
+    raw["track"].as_object_mut().unwrap().remove("is_local");
+    raw["track"]["external_ids"]["isrc"] = json!("invalid");
+    raw["track"]["album"]["name"] = json!("");
+    let track = serde_json::from_value::<SavedItem>(raw)
+        .unwrap()
+        .track
+        .unwrap()
+        .into_track()
+        .unwrap()
+        .unwrap();
+    assert!(track.metadata.isrc.is_none());
+    assert!(track.metadata.album.is_none());
+    assert!(track.metadata.cover_url.is_some());
+}

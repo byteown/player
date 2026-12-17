@@ -167,6 +167,8 @@ fn provider_error(error: Error) -> ClientError {
     match error {
         Error::AuthorizationRequired | Error::Cancelled => ClientError::SpotifyDisconnected,
         Error::RateLimited { .. } => ClientError::SpotifyRateLimited,
+        Error::Unsupported => ClientError::SpotifyAccessDenied,
+        Error::InvalidResponse | Error::AccountChanged | Error::LimitReached => ClientError::SpotifyIncomplete,
         _ => ClientError::SpotifyUnavailable,
     }
 }

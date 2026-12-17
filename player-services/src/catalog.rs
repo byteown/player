@@ -21,6 +21,10 @@ pub trait Catalog: Send {
     fn likes_page(&mut self, _cursor: Option<&str>) -> Result<LikePage, Error> {
         Err(Error::Unsupported)
     }
+    /// A different backend may restart a failed snapshot from its own first page.
+    fn likes_fallback_cursor(&self, _error: Error) -> Option<&'static str> {
+        None
+    }
     fn track(&mut self, _source: &SourceId) -> Result<Track, Error> {
         Err(Error::Unsupported)
     }
@@ -76,8 +80,25 @@ pub fn read_all_likes(
     if !connection.is_valid() || connection.service != catalog.service() {
         return Err(Error::InvalidResponse);
     }
+    match collect_pages(catalog, &limits, &connection, None) {
+        Err(error) => {
+            let Some(first) = catalog.likes_fallback_cursor(error) else {
+                return Err(error);
+            };
+            // Discard all previous pages. Keep the original account guard across the retry.
+            collect_pages(catalog, &limits, &connection, Some(first.to_owned()))
+        }
+        ok => ok,
+    }
+}
+
+fn collect_pages(
+    catalog: &mut dyn Catalog,
+    limits: &SyncLimits,
+    connection: &ConnectionInfo,
+    mut cursor: Option<String>,
+) -> Result<LikeSnapshot, Error> {
     let mut tracks: Vec<Track> = Vec::new();
-    let mut cursor: Option<String> = None;
     let mut seen: HashSet<String> = HashSet::new();
     let mut identities = HashSet::new();
     let mut expected = None;
