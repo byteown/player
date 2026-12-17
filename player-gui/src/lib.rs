@@ -75,6 +75,23 @@ async fn play_local(
 }
 
 #[tauri::command]
+async fn local_cover(
+    app: AppHandle,
+    login: Option<String>,
+    store: State<'_, Arc<QueueStore>>,
+    track_id: String,
+) -> Result<Option<String>, ClientError> {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let scope = queue_scope(&app, login).await?;
+    request(store, move |store| {
+        let path = store.resolve(&scope, &track_id)?;
+        Ok(player_core::embedded_cover(&path)
+            .map(|(mime, bytes)| format!("data:{mime};base64,{}", STANDARD.encode(bytes))))
+    })
+    .await
+}
+
+#[tauri::command]
 async fn choose_audio(
     app: AppHandle,
     login: Option<String>,
@@ -650,6 +667,7 @@ pub fn run() {
             media_keys::update_media,
             choose_audio,
             play_local,
+            local_cover,
             save_queue,
             load_queue,
             subscribe_playback,

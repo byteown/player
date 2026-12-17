@@ -95,6 +95,23 @@ function syncTrackRowsPlayback() {
   for (const tr of tracks.children) syncRowPlayback(tr, activeKey);
 }
 
+let localArt;
+function showPlayingCover(image, track) {
+  if (track?.service !== "local") {
+    if (localArt) delete image.dataset.cover;
+    localArt = null;
+    bindCover(image,track,false);
+    return;
+  }
+  if (localArt === track) return;
+  localArt = track;
+  delete image.dataset.cover;
+  bindCover(image,null,false);
+  invoke("local_cover",{trackId:track.track_id,login:queueOwner?.login}).then(url=>{
+    if (url && localArt === track) image.src = url;
+  }).catch(()=>{});
+}
+
 function updatePanel() {
   const snapshot = localPlayback;
   if (snapshot?.title && Number.isFinite(snapshot.volume) && snapshot.volume > 0) {
@@ -102,7 +119,7 @@ function updatePanel() {
   }
   const track = playingTrack();
   const cover = $("playing-cover");
-  bindCover(cover,track,false);
+  showPlayingCover(cover,track);
   localText($("playing-artist"),track?.artist || "");
   const like = $("playing-like");
   like.hidden = !track || guestMode || track.service === "local" || Boolean(flow);

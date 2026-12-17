@@ -85,3 +85,29 @@ test("retired sources are absent from old snapshots without hiding a playable ma
  assert.equal(rows[0].hidden,false);
  assert.equal(libraryRows({tracks:[{service:"youtube",track_id:"legacy"}]}).length,0);
 });
+
+test("late local artwork never replaces a newer track or a signed-out panel",async()=>{
+ const panel=readFileSync(new URL("../player-gui/ui/panel.js",import.meta.url),"utf8");
+ const requests=[];
+ const show=runInNewContext(code+"\n"+panel+"\n;showPlayingCover",{
+   window:{addEventListener(){}},queueOwner:{login:"fixture"},
+   invoke:(cmd,args)=>new Promise(resolve=>requests.push({cmd,args,resolve}))
+ });
+ const image={dataset:{},getAttribute(){return this.src;}};
+ const first={service:"local",track_id:"one"}, second={service:"local",track_id:"two"};
+ show(image,first);
+ show(image,first);
+ show(image,second);
+ assert.equal(requests.length,2);
+ assert.equal(requests[0].cmd,"local_cover");
+ assert.equal(requests[0].args.login,"fixture");
+ requests[1].resolve("data:image/png;base64,second");
+ requests[0].resolve("data:image/png;base64,first");
+ await new Promise(setImmediate);
+ assert.equal(image.src,"data:image/png;base64,second");
+ show(image,first);
+ show(image,null);
+ requests[2].resolve("data:image/png;base64,first");
+ await new Promise(setImmediate);
+ assert.equal(image.src,"artwork.svg");
+});
